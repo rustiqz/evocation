@@ -155,14 +155,45 @@ impl Trace {
     }
 
     /// A short fingerprint: equal traces give equal hashes.
+    ///
+    /// Defined as the FNV-1a hash of `to_json_lines()`. The JSON is streamed
+    /// into the hasher entry by entry instead of being built as one big string,
+    /// which is much cheaper for long traces and gives the same value.
     pub fn hash(&self) -> u64 {
-        fnv1a(self.to_json_lines().as_bytes())
+        let mut hasher = Fnv1a(FNV_OFFSET);
+        for entry in &self.entries {
+            serde_json::to_writer(&mut hasher, entry).expect("trace entries serialize");
+            hasher.0 = fnv1a_extend(hasher.0, b"\n");
+        }
+        hasher.0
     }
 }
 
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
 /// FNV-1a: tiny, stable across platforms and Rust versions (unlike `DefaultHasher`).
 pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+    fnv1a_extend(FNV_OFFSET, bytes)
+}
+
+/// Continue an FNV-1a hash with more bytes. Hashing `a` then `b` equals
+/// hashing `a` and `b` joined, which is what lets `Trace::hash` stream.
+fn fnv1a_extend(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |h, &b| {
         (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
     })
+}
+
+/// A writer that hashes whatever is written to it, so serde_json can
+/// serialize straight into the hash.
+struct Fnv1a(u64);
+
+impl std::io::Write for Fnv1a {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = fnv1a_extend(self.0, bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }

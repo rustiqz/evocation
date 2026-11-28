@@ -212,6 +212,10 @@ impl<N: Node> Simulation<N> {
     pub fn trace(&self) -> &Trace {
         &self.trace
     }
+    /// End the simulation and keep its trace, without copying it.
+    pub fn into_trace(self) -> Trace {
+        self.trace
+    }
 
     /// Register a property that must hold. It is checked after every event, in
     /// the order invariants were added.
