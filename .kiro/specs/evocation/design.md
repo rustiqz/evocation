@@ -126,6 +126,30 @@ clients) so that pauses and clock skew apply to them; the scenario has no client
    resource, then `Release{token}`.
 4. The resource records each accepted token durably (fsync before replying).
 
+**Details:**
+- Each `Acquire` carries a per-locker request number `req`, echoed in `Granted`
+  and `Denied`. A locker acts only on a reply that matches its current request,
+  so a lease is never timed from the wrong send. The counter is kept on disk
+  (fsynced before each send), so a restarted locker never reuses a number and
+  cannot mistake an old reply for a new one.
+- The resource appends every accepted token to its disk, in order, and fsyncs
+  before replying. `no-stale-write` reads that list, so it sees every decrease,
+  including across resource crashes with torn writes. A single "highest token"
+  value would hide a decrease after a crash.
+- The coordinator persists `{token, holder}` with an fsync before it announces a
+  grant, and again on release and expiry. After a restart with a lease out, it
+  waits one full TTL before granting again.
+- `AppSpec.run` returns an error, never a panic, for any scenario it cannot run:
+  fewer than 3 or more than 16 nodes, or `max_events` above 1,000,000. Requests
+  to the (client-less) lock service are ignored, and faults naming missing nodes
+  are ignored by the simulator.
+- `generate` builds 5 nodes, enables torn writes, and adds 12 random faults over
+  10 s (crashes, pauses, partitions, link cuts, clock skew, network storms). The
+  lease TTL is 300 ms, so faults of 10 ms to 2 s can outlast a lease. Both
+  variants use the same scenario for a given seed.
+- Lockers retry after 5-50 ms and think 1-250 ms before writing, which keeps the
+  lock contended and gives a delayed write a chance to land after a newer one.
+
 **Variants:** `buggy` (default): the resource accepts every write. `fenced`: the
 resource rejects a write whose token is lower than the highest it has accepted.
 The coordinator and locker are identical in both.
