@@ -15,6 +15,8 @@ mod coordinator;
 mod invariant;
 mod locker;
 mod resource;
+#[cfg(test)]
+mod tests;
 
 use coordinator::Coordinator;
 use evocation_core::{
