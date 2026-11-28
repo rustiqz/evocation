@@ -10,15 +10,15 @@ Items slip from the bottom of the list.
 
 ## M2: invariants and replay (Nov 29) - branch `feat/m2-invariants-replay`
 Requirements R2.x, design section 10.
-- [ ] `invariant.rs`: `World`, `Invariant`
-- [ ] `add_invariant`, `Outcome::Violation`, `Event::Violation`
-- [ ] `Trace::from_json_lines`; event fields deserializable
-- [ ] Fix: `with_random_faults` must not generate `CutLink` with `from == to`
+- [x] `invariant.rs`: `World`, `Invariant`
+- [x] `add_invariant`, `Outcome::Violation`, `Event::Violation`
+- [x] `Trace::from_json_lines`; event fields deserializable
+- [x] Fix: `with_random_faults` must not generate `CutLink` with `from == to`
       (handle a 1-node cluster)
-- [ ] Test: a toy node loses an unsynced write after a crash; an invariant catches
+- [x] Test: a toy node loses an unsynced write after a crash; an invariant catches
       it; a seed in a bounded range fails and reproduces the same violation and a
       byte-identical trace, also from the scenario saved as JSON
-- [ ] Property test: trace to JSON lines and back
+- [x] Property test: trace to JSON lines and back
 
 ## M3: lock service (Nov 29-30) - branch `feat/m3-lock-service`
 Requirements R3.1, design sections 11-12.

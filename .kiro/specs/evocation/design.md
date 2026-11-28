@@ -73,7 +73,7 @@ client. An operation without a response is pending.
 
 ## 10. Invariants, trace, replay (M2)
 - `core/src/invariant.rs`:
-  - `World<N>`: read-only view with true time, node ids, `node(id)` (None while
+  - `World<'a, N>`: read-only view with true time, node ids, `node(id)` (None while
     crashed), `disk(id)` and the client history.
   - `trait Invariant<N: Node> { fn name(&self) -> &str;
     fn check(&mut self, world: &World<N>) -> Result<(), String>; }`
@@ -82,8 +82,9 @@ client. An operation without a response is pending.
   after every processed event.
 - New outcome `Violation { invariant, event_index, time, message }`. The first
   violation ends the run; later `step()` calls return the same outcome. An
-  `Event::Violation` entry is appended to the trace.
-- `Trace` gains `Deserialize` and `from_json_lines` (returns `Result`). All event
+  `Event::Violation` entry is appended to the trace, and `event_index` is its
+  position there.
+- `Trace` gains `Deserialize` and `from_json_lines` (returns `Result<Trace, String>`; the error names the line). All event
   fields become owned, deserializable types. File I/O stays in `cli`.
 - The trace hash backs the determinism and replay tests. A seed is valid for one build.
 

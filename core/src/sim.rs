@@ -5,6 +5,7 @@
 
 use crate::disk::{Disk, DiskLog};
 use crate::id::{Endpoint, NodeId, RequestId, TimerId};
+use crate::invariant::{Invariant, World};
 use crate::net::{NetConfig, Network};
 use crate::node::{Action, Ctx, Node};
 use crate::queue::Queue;
@@ -18,12 +19,20 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Why a run ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Outcome {
     /// Reached the deadline, or nothing was left to do.
     Completed,
     /// Hit `max_events`: probably a livelock. Not a pass.
     EventLimit,
+    /// An invariant failed; the run stopped at once. A violation is a *finding*.
+    Violation {
+        invariant: String,
+        /// Position of the `Event::Violation` entry in the trace.
+        event_index: usize,
+        time: Time,
+        message: String,
+    },
 }
 
 /// One client operation as the *client* saw it.
@@ -117,6 +126,9 @@ pub struct Simulation<N: Node> {
     history: BTreeMap<u64, HistoryEntry<N>>,
     trace: Trace,
     steps: u64,
+    invariants: Vec<Box<dyn Invariant<N>>>,
+    /// Set once an invariant fails; the run is over from then on.
+    violation: Option<Outcome>,
 }
 
 fn json<T: Serialize>(value: &T) -> Value {
@@ -172,6 +184,8 @@ impl<N: Node> Simulation<N> {
             history: BTreeMap::new(),
             trace: Trace::default(),
             steps: 0,
+            invariants: Vec::new(),
+            violation: None,
         }
     }
 
@@ -180,6 +194,9 @@ impl<N: Node> Simulation<N> {
     /// True time. Nodes never see this.
     pub fn now(&self) -> Time {
         self.now
+    }
+    pub fn node_count(&self) -> u32 {
+        self.scenario.nodes
     }
     /// The node, or `None` if it is crashed or does not exist.
     pub fn node(&self, id: NodeId) -> Option<&N> {
@@ -196,6 +213,12 @@ impl<N: Node> Simulation<N> {
         &self.trace
     }
 
+    /// Register a property that must hold. It is checked after every event, in
+    /// the order invariants were added.
+    pub fn add_invariant(&mut self, invariant: impl Invariant<N> + 'static) {
+        self.invariants.push(Box::new(invariant));
+    }
+
     // ----- running -----
 
     /// Run to the end.
@@ -209,6 +232,9 @@ impl<N: Node> Simulation<N> {
 
     /// Process one event. `Some` means the run is over.
     pub fn step(&mut self) -> Option<Outcome> {
+        if self.violation.is_some() {
+            return self.violation.clone(); // the run stays stopped
+        }
         if self.steps >= self.scenario.max_events {
             return Some(Outcome::EventLimit);
         }
@@ -219,7 +245,34 @@ impl<N: Node> Simulation<N> {
         self.now = time; // the "time jump": nothing ever sleeps
         self.steps += 1;
         self.handle(event);
-        None
+        self.violation = self.check_invariants();
+        self.violation.clone()
+    }
+
+    /// Ask each invariant, in order. The first failure is logged and returned.
+    fn check_invariants(&mut self) -> Option<Outcome> {
+        // Take the list out so invariants may borrow the whole simulation.
+        let mut invariants = std::mem::take(&mut self.invariants);
+        let failure = invariants.iter_mut().find_map(|inv| {
+            let result = inv.check(&World::new(self));
+            result
+                .err()
+                .map(|message| (inv.name().to_string(), message))
+        });
+        self.invariants = invariants;
+
+        let (invariant, message) = failure?;
+        let event_index = self.trace.entries.len();
+        self.log(Event::Violation {
+            invariant: invariant.clone(),
+            message: message.clone(),
+        });
+        Some(Outcome::Violation {
+            invariant,
+            event_index,
+            time: self.now,
+            message,
+        })
     }
 
     fn log(&mut self, event: Event) {
