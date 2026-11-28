@@ -240,6 +240,55 @@ fn the_fix_stops_the_pinned_failure() {
     assert_eq!(report.outcome, Outcome::Completed);
 }
 
+// ----- shrinking -----
+
+#[test]
+fn pinned_seed_shrinks_to_a_single_pause() {
+    let json = generate("buggy", PINNED_SEED).unwrap();
+    let original = run("buggy", &json).unwrap().outcome;
+    let small_json = shrink("buggy", &json).unwrap();
+    let small: Scenario<()> = serde_json::from_str(&small_json).unwrap();
+
+    // Twelve faults down to one, and it is a pause (the story in the design).
+    assert_eq!(generate_scenario(PINNED_SEED).faults.len(), 12);
+    assert_eq!(small.faults.len(), 1, "{:?}", small.faults);
+    assert!(
+        matches!(small.faults[0].fault, Fault::Pause { .. }),
+        "{:?}",
+        small.faults
+    );
+
+    // The shrunk scenario still fails the same invariant, ending at the violation.
+    let report = run("buggy", &small_json).unwrap();
+    let (
+        Outcome::Violation {
+            invariant, time, ..
+        },
+        Outcome::Violation {
+            invariant: before, ..
+        },
+    ) = (&report.outcome, &original)
+    else {
+        panic!("shrunk scenario does not fail: {:?}", report.outcome);
+    };
+    assert_eq!(invariant, before);
+    assert_eq!(small.deadline, *time);
+    // The fix still fixes it.
+    assert_eq!(
+        run("fenced", &small_json).unwrap().outcome,
+        Outcome::Completed
+    );
+    // And shrinking is deterministic.
+    assert_eq!(shrink("buggy", &json).unwrap(), small_json);
+}
+
+#[test]
+fn shrinking_a_passing_scenario_is_an_error() {
+    let json = generate("fenced", PINNED_SEED).unwrap();
+    let err = shrink("fenced", &json).unwrap_err();
+    assert!(err.contains("does not fail"), "{err}");
+}
+
 #[test]
 fn variants_differ_only_in_the_resource_check() {
     // Until the fenced resource first rejects something, both variants must
@@ -538,12 +587,18 @@ fn unknown_variant_is_an_error() {
     assert!(generate("nope", 0).unwrap_err().contains("unknown variant"));
     let json = generate("buggy", 0).unwrap();
     assert!(run("nope", &json).unwrap_err().contains("unknown variant"));
+    assert!(
+        shrink("nope", &json)
+            .unwrap_err()
+            .contains("unknown variant")
+    );
 }
 
 #[test]
 fn bad_json_is_an_error() {
     for text in ["", "not json", "{}", "[]", "null", r#"{"seed": "x"}"#] {
         assert!(run("buggy", text).is_err(), "accepted {text:?}");
+        assert!(shrink("buggy", text).is_err(), "shrink accepted {text:?}");
     }
 }
 

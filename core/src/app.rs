@@ -27,4 +27,7 @@ pub struct AppSpec {
     pub generate: fn(variant: &str, seed: u64) -> Result<String, String>,
     /// Run a scenario given as JSON: build the nodes, add the invariants, run.
     pub run: fn(variant: &str, scenario_json: &str) -> Result<RunReport, String>,
+    /// Shrink a failing scenario (see [`crate::shrink`]); returns the smaller
+    /// scenario as JSON. A scenario that does not end in a violation is an error.
+    pub shrink: fn(variant: &str, scenario_json: &str) -> Result<String, String>,
 }

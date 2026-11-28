@@ -20,7 +20,7 @@ mod tests;
 
 use coordinator::Coordinator;
 use evocation_core::{
-    AppSpec, Ctx, Duration, Node, NodeId, RequestId, RunReport, Scenario, Simulation, Time,
+    AppSpec, Ctx, Duration, Failure, Node, NodeId, RequestId, RunReport, Scenario, Simulation, Time,
 };
 use locker::Locker;
 use resource::Resource;
@@ -226,10 +226,34 @@ fn run_with(config: Config, scenario: Scenario<()>) -> Result<RunReport, String>
     })
 }
 
+fn parse(scenario_json: &str) -> Result<Scenario<()>, String> {
+    serde_json::from_str(scenario_json).map_err(|e| format!("bad scenario: {e}"))
+}
+
 fn run(variant: &str, scenario_json: &str) -> Result<RunReport, String> {
-    let config = config(variant)?;
-    let scenario = serde_json::from_str(scenario_json).map_err(|e| format!("bad scenario: {e}"))?;
-    run_with(config, scenario)
+    run_with(config(variant)?, parse(scenario_json)?)
+}
+
+/// Shrink a failing scenario with an explicit configuration.
+fn shrink_with(config: Config, scenario: &Scenario<()>) -> Result<Scenario<()>, String> {
+    // Say clearly why a scenario cannot be shrunk before handing it over.
+    let outcome = run_with(config, scenario.clone())?.outcome;
+    if Failure::of(&outcome).is_none() {
+        return Err(format!(
+            "the scenario does not fail an invariant (outcome: {outcome:?}), so there is nothing to shrink"
+        ));
+    }
+    // Shrinking only deletes faults and lowers the deadline, so every candidate
+    // is as valid as the input and `run_with` cannot fail on it.
+    evocation_core::shrink(scenario, |candidate| {
+        let outcome = run_with(config, candidate.clone()).ok()?.outcome;
+        Failure::of(&outcome)
+    })
+}
+
+fn shrink(variant: &str, scenario_json: &str) -> Result<String, String> {
+    let small = shrink_with(config(variant)?, &parse(scenario_json)?)?;
+    serde_json::to_string(&small).map_err(|e| e.to_string())
 }
 
 pub fn app() -> AppSpec {
@@ -239,5 +263,6 @@ pub fn app() -> AppSpec {
         variants: &VARIANTS,
         generate,
         run,
+        shrink,
     }
 }
