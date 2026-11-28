@@ -104,12 +104,15 @@ pub struct AppSpec {
     pub generate: fn(variant: &str, seed: u64) -> Result<String, String>,
     /// Run a scenario given as JSON (build nodes, add invariants, run).
     pub run: fn(variant: &str, scenario_json: &str) -> Result<RunReport, String>,
+    /// Like `run`, but only the outcome: no trace clone, no hash. `hunt` uses it.
+    pub check: fn(variant: &str, scenario_json: &str) -> Result<Outcome, String>,
     /// Shrink a failing scenario; returns the smaller scenario as JSON (M5).
     pub shrink: fn(variant: &str, scenario_json: &str) -> Result<String, String>,
 }
 ```
 Each app exposes `pub fn app() -> AppSpec`. Unknown variants and bad JSON are
-errors, never panics. `shrink` is added in M5.
+errors, never panics. `check` and `shrink` are added in M5. `shrink` of a
+scenario that does not end in a violation is an error.
 
 ## 12. Lock service (M3)
 **Cluster:** node 0 is the coordinator, node 1 the resource, nodes 2.. are
@@ -138,14 +141,16 @@ reply timeout 300 ms; coordinator grace 100 ms.
 
 **The planted bug:** a check-then-act gap. The lease is checked at the start of
 the work, never when the write is sent, and nothing guards the moment the write
-*arrives*. A pause, a slow or jumped clock, or a delayed message during the work
-lets a holder write after its lease has expired and a newer holder has written.
+*arrives*. A pause during the work lets a holder write after its lease has
+expired and a newer holder has written. Pauses are the main trigger: in
+practice other faults (a slow or jumped clock, a delayed message) rarely open
+the gap on their own.
 
 **Why the grace:** the coordinator keeps a lease for TTL + 100 ms. With normal
 timing a write sent after a passed check (at most TTL - 50 ms after the Acquire
 was sent, plus 100 ms of work, plus up to 20 ms of network delay) always arrives
 before a newer holder could possibly write. So without faults the bug cannot
-show; it needs a pause, clock skew, a storm or a similar fault to open the gap.
+show; it needs a fault to open the gap, almost always a pause.
 The 100 ms is not a fix: any fault longer than that defeats it.
 
 **Details:**
@@ -189,12 +194,14 @@ only affect the matching token.
 
 ## 13. Shrinking (M5)
 `core/src/shrink.rs`, generic over the scenario's request type, taking a function
-that runs a scenario and returns the violated invariant's name, if any.
+that runs a scenario and returns, if it fails, the violated invariant's name and
+the violation time (step 3 needs the time).
 1. Confirm the input fails.
 2. ddmin over faults, then over client ops: remove chunks, halving the chunk size;
    keep a removal only if the **same invariant** still fails. Repeat both passes
    until nothing changes.
-3. Then lower `deadline` to the violation time.
+3. Then lower `deadline` to the violation time. Keep the lower deadline only if
+   the result still fails the same invariant.
 Deterministic, and the result is never larger than the input.
 
 ## 14. State snapshots for viewers
@@ -213,7 +220,9 @@ evocation shrink --app A [--variant V] (--seed N | --file f.json) [--out min.jso
 ```
 `hunt` reports the **lowest** failing seed whatever the thread timing, and treats
 `EventLimit` as a failure to report. `run` and `replay` print outcome and trace
-hash. Exit code: 0 clean, 1 violation found, 2 usage or input error.
+hash. `hunt` uses `AppSpec.check`. Exit code: 0 clean, 1 violation or
+`EventLimit`, 2 usage or input error (including shrinking a scenario that does
+not fail). Bad input never panics.
 
 ## 16. Web playground (M6)
 - `web/` is a `cdylib` using `wasm-bindgen`, exposing `list_apps`, `hunt(app,
