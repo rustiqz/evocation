@@ -1,0 +1,9 @@
+[package]
+name = "evocation-cli"
+description = "Evocation command line"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+evocation-core.workspace = true

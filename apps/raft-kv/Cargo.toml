@@ -1,0 +1,9 @@
+[package]
+name = "raft-kv"
+description = "Raft replicated key-value store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+evocation-core.workspace = true

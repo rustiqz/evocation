@@ -1,0 +1,23 @@
+# Workspace root: one reusable core, two apps built on it, two front ends.
+[workspace]
+resolver = "3"
+members = ["core", "apps/lock-service", "apps/raft-kv", "cli", "web"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+evocation-core = { path = "core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand_chacha = { version = "0.9", default-features = false } # seeded RNG only, no OS entropy
+proptest = "1"
+
+# Simulations are CPU-bound: optimise test builds (debug assertions stay on).
+[profile.test]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 2

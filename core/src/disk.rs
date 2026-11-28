@@ -1,0 +1,172 @@
+//! A simulated disk: writes are volatile until `fsync`.
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
+
+/// One not-yet-durable change.
+#[derive(Clone, Debug)]
+enum Op {
+    Write(String, Vec<u8>),
+    Append(String, Vec<u8>),
+    Delete(String),
+}
+
+impl Op {
+    fn key(&self) -> &str {
+        match self {
+            Op::Write(k, _) | Op::Append(k, _) | Op::Delete(k) => k,
+        }
+    }
+}
+
+/// What a node did to its disk, collected for the trace.
+#[derive(Clone, Debug)]
+pub(crate) enum DiskLog {
+    Change {
+        op: &'static str,
+        key: String,
+        bytes: Vec<u8>,
+    },
+    Fsync,
+}
+
+#[derive(Default, Debug)]
+pub struct Disk {
+    durable: BTreeMap<String, Vec<u8>>, // survives crashes
+    pending: Vec<Op>,                   // lost on crash unless fsynced
+    pub(crate) log: Vec<DiskLog>,
+}
+
+fn apply(slot: &mut Option<Vec<u8>>, op: &Op) {
+    match op {
+        Op::Write(_, v) => *slot = Some(v.clone()),
+        Op::Append(_, v) => slot.get_or_insert_default().extend_from_slice(v),
+        Op::Delete(_) => *slot = None,
+    }
+}
+
+impl Disk {
+    /// Read as the running process sees it: durable data plus pending changes.
+    pub fn read(&self, key: &str) -> Option<Vec<u8>> {
+        let mut value = self.durable.get(key).cloned();
+        for op in self.pending.iter().filter(|op| op.key() == key) {
+            apply(&mut value, op);
+        }
+        value
+    }
+
+    /// Read only what would survive a crash right now (for invariants).
+    pub fn read_durable(&self, key: &str) -> Option<&[u8]> {
+        self.durable.get(key).map(Vec::as_slice)
+    }
+
+    pub fn write(&mut self, key: &str, value: Vec<u8>) {
+        self.record("write", key, &value);
+        self.pending.push(Op::Write(key.into(), value));
+    }
+
+    pub fn append(&mut self, key: &str, value: Vec<u8>) {
+        self.record("append", key, &value);
+        self.pending.push(Op::Append(key.into(), value));
+    }
+
+    pub fn delete(&mut self, key: &str) {
+        self.record("delete", key, &[]);
+        self.pending.push(Op::Delete(key.into()));
+    }
+
+    /// Make every pending change durable.
+    pub fn fsync(&mut self) {
+        self.log.push(DiskLog::Fsync);
+        let n = self.pending.len();
+        self.commit(n);
+    }
+
+    /// Convenience: store a value as JSON. Do not use types containing HashMap.
+    pub fn write_json<T: Serialize>(&mut self, key: &str, value: &T) {
+        let bytes = serde_json::to_vec(value).expect("value must serialize to JSON");
+        self.write(key, bytes);
+    }
+
+    /// `None` if the key is missing or does not parse (for example, torn data).
+    pub fn read_json<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+        serde_json::from_slice(&self.read(key)?).ok()
+    }
+
+    pub(crate) fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Power loss: the first `keep` pending ops had reached the platter, the
+    /// rest are gone. Returns how many were lost.
+    pub(crate) fn crash(&mut self, keep: usize) -> usize {
+        let keep = keep.min(self.pending.len());
+        let lost = self.pending.len() - keep;
+        self.commit(keep);
+        self.pending.clear();
+        lost
+    }
+
+    /// Apply the oldest `n` pending ops to durable storage.
+    fn commit(&mut self, n: usize) {
+        for op in self.pending.drain(..n) {
+            let key = op.key().to_string();
+            let mut value = self.durable.remove(&key);
+            apply(&mut value, &op);
+            if let Some(v) = value {
+                self.durable.insert(key, v);
+            }
+        }
+    }
+
+    fn record(&mut self, op: &'static str, key: &str, bytes: &[u8]) {
+        self.log.push(DiskLog::Change {
+            op,
+            key: key.into(),
+            bytes: bytes.to_vec(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// After a crash that keeps nothing, the disk equals its state at the last fsync.
+        #[test]
+        fn crash_returns_to_last_fsync(
+            synced in prop::collection::vec((0u8..3, 0u8..4, any::<u8>()), 0..20),
+            unsynced in prop::collection::vec((0u8..3, 0u8..4, any::<u8>()), 0..20),
+        ) {
+            let run = |d: &mut Disk, ops: &[(u8, u8, u8)]| for &(kind, k, v) in ops {
+                let key = k.to_string();
+                match kind {
+                    0 => d.write(&key, vec![v]),
+                    1 => d.append(&key, vec![v]),
+                    _ => d.delete(&key),
+                }
+            };
+            let mut disk = Disk::default();
+            run(&mut disk, &synced);
+            disk.fsync();
+            let expected = disk.durable.clone();
+            run(&mut disk, &unsynced);
+            prop_assert_eq!(disk.crash(0), unsynced.len());
+            prop_assert_eq!(disk.durable, expected);
+        }
+    }
+
+    #[test]
+    fn torn_crash_keeps_a_prefix_in_order() {
+        let mut d = Disk::default();
+        d.append("log", vec![1]);
+        d.append("log", vec![2]);
+        d.append("log", vec![3]);
+        assert_eq!(d.read("log"), Some(vec![1, 2, 3])); // read-your-writes
+        assert_eq!(d.crash(2), 1);
+        assert_eq!(d.read("log"), Some(vec![1, 2]));
+    }
+}

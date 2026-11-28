@@ -1,0 +1,24 @@
+//! Evocation core: run a whole simulated cluster in one thread, driven by data
+//! derived from a single seed.
+//!
+//! Reading order: [`time`] -> [`node`] -> [`scenario`] -> [`sim`].
+
+pub mod disk;
+pub mod id;
+pub mod net;
+pub mod node;
+pub mod queue;
+pub mod rng;
+pub mod scenario;
+pub mod sim;
+pub mod time;
+pub mod trace;
+
+pub use disk::Disk;
+pub use id::{ClientId, Endpoint, NodeId, RequestId, TimerId};
+pub use net::NetConfig;
+pub use node::{Ctx, Node};
+pub use scenario::{ClientOp, Fault, Scenario, TimedFault};
+pub use sim::{HistoryEntry, Outcome, Simulation};
+pub use time::{Duration, Time};
+pub use trace::{DropReason, Entry, Event, Trace};

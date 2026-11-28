@@ -1,0 +1,10 @@
+# Determinism guard rails: clippy rejects the usual sources of nondeterminism.
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "random iteration order; use BTreeMap" },
+  { path = "std::collections::HashSet", reason = "random iteration order; use BTreeSet" },
+  { path = "std::time::Instant", reason = "wall clock; use virtual Time" },
+  { path = "std::time::SystemTime", reason = "wall clock; use virtual Time" },
+]
+disallowed-methods = [
+  { path = "std::thread::spawn", reason = "threads are not allowed inside a simulation" },
+]

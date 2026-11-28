@@ -1,0 +1,9 @@
+[package]
+name = "evocation-web"
+description = "Browser playground for Evocation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+evocation-core.workspace = true
