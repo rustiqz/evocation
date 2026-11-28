@@ -2,10 +2,10 @@
 
 use crate::id::{Endpoint, NodeId, RequestId, TimerId};
 use crate::time::{Duration, Time};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DropReason {
     /// Lost by the network's drop probability.
     Random,
@@ -17,7 +17,7 @@ pub enum DropReason {
 
 /// One thing that happened. Payloads are stored as JSON so that any app's trace
 /// has the same shape.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Event {
     Start {
@@ -98,7 +98,7 @@ pub enum Event {
     },
     DiskChange {
         node: NodeId,
-        op: &'static str,
+        op: String, // "write", "append" or "delete"
         key: String,
         len: usize,
         digest: u64,
@@ -110,15 +110,20 @@ pub enum Event {
         node: NodeId,
         text: String,
     },
+    /// An invariant failed. Always the last entry of a trace.
+    Violation {
+        invariant: String,
+        message: String,
+    },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub time: Time,
     pub event: Event,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Trace {
     pub entries: Vec<Entry>,
 }
@@ -132,6 +137,21 @@ impl Trace {
             out.push('\n');
         }
         out
+    }
+
+    /// Read back what `to_json_lines` wrote (blank lines are skipped).
+    /// The error names the first bad line, counting from 1.
+    pub fn from_json_lines(text: &str) -> Result<Trace, String> {
+        let mut entries = Vec::new();
+        for (i, line) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty())
+        {
+            let entry = serde_json::from_str(line).map_err(|e| format!("line {}: {e}", i + 1))?;
+            entries.push(entry);
+        }
+        Ok(Trace { entries })
     }
 
     /// A short fingerprint: equal traces give equal hashes.

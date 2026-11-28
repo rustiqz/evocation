@@ -106,8 +106,12 @@ impl<R> Scenario<R> {
                         .collect();
                     Fault::Partition { group, duration }
                 }
-                3 => {
-                    let to = NodeId(rng::between(&mut r, 0, self.nodes as u64 - 1) as u32);
+                // A link needs two different nodes. With one node this arm is
+                // skipped and the fault falls through to a network storm.
+                3 if self.nodes > 1 => {
+                    // Step 1..n-1 places along the ring, so `to` is never `node`.
+                    let step = rng::between(&mut r, 1, self.nodes as u64 - 1) as u32;
+                    let to = NodeId((node.0 + step) % self.nodes);
                     Fault::CutLink {
                         from: node,
                         to,
@@ -133,5 +137,24 @@ impl<R> Scenario<R> {
         }
         self.faults.sort_by_key(|f| f.at); // stable: ties keep generation order
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn random_cut_links_connect_two_different_nodes() {
+        for nodes in 1..=4 {
+            for seed in 0..50 {
+                let s = Scenario::<()>::new(seed, nodes, Time(10_000_000)).with_random_faults(20);
+                for f in &s.faults {
+                    if let Fault::CutLink { from, to, .. } = f.fault {
+                        assert_ne!(from, to, "seed {seed}, {nodes} nodes");
+                    }
+                }
+            }
+        }
     }
 }
