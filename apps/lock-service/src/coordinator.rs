@@ -1,6 +1,6 @@
 //! The coordinator: grants one lease at a time, each with a fresh fencing token.
 
-use crate::{LEASE_TTL, LockNode, Msg, Timer};
+use crate::{LEASE_HOLD, LEASE_TTL, LockNode, Msg, Timer};
 use evocation_core::{Ctx, NodeId};
 use serde::{Deserialize, Serialize};
 
@@ -32,12 +32,12 @@ impl Coordinator {
     }
 
     /// Reload the state. If a lease was out when we crashed, we cannot know how
-    /// much of it is left, so we wait a full TTL before handing the lock out.
+    /// much of it is left, so we wait a full lease (TTL plus grace) before handing the lock out.
     pub fn on_restart(&mut self, ctx: &mut Ctx<LockNode>) {
         self.state = ctx.disk().read_json(STATE).unwrap_or_default();
         if self.state.holder.is_some() {
             ctx.set_timer(
-                LEASE_TTL,
+                LEASE_HOLD,
                 Timer::Expire {
                     token: self.state.token,
                 },
@@ -66,7 +66,7 @@ impl Coordinator {
                         ttl: LEASE_TTL,
                     },
                 );
-                ctx.set_timer(LEASE_TTL, Timer::Expire { token });
+                ctx.set_timer(LEASE_HOLD, Timer::Expire { token });
             }
             // Only the current holder may release, and only the current token.
             Msg::Release { token }

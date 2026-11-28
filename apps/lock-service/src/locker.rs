@@ -1,6 +1,6 @@
-//! A locker: takes the lease, thinks for a while, writes to the resource.
+//! A locker: takes the lease, thinks, checks the lease, works, writes.
 
-use crate::{COORDINATOR, LockNode, Msg, RESOURCE, Timer};
+use crate::{COORDINATOR, LEASE_MARGIN, LockNode, Msg, RESOURCE, Timer};
 use evocation_core::{Ctx, Duration, Time};
 
 /// Disk key for the next request number.
@@ -8,6 +8,9 @@ const NEXT_REQ: &str = "next_req";
 
 /// How long to wait for the coordinator's answer before trying again.
 const ACQUIRE_TIMEOUT: Duration = Duration::millis(150);
+
+/// How long to wait for the resource's reply to a write.
+const REPLY_TIMEOUT: Duration = Duration::millis(300);
 
 enum State {
     Idle,
@@ -17,10 +20,18 @@ enum State {
         sent_at: Time,
     },
     /// Holds a lease that this locker believes lasts until `valid_until`
-    /// (on its own clock).
+    /// (on its own clock). Thinking before the lease check.
     Holding {
         token: u64,
         valid_until: Time,
+    },
+    /// Passed the lease check; busy until the work timer fires.
+    Working {
+        token: u64,
+    },
+    /// Sent the write; waiting for the resource's reply.
+    Writing {
+        token: u64,
     },
 }
 
@@ -60,18 +71,22 @@ impl Locker {
                 },
                 Msg::Granted { req, token, ttl },
             ) if *current == req => {
-                let valid_until = *sent_at + ttl;
-                if ctx.now() >= valid_until {
-                    // Reply so slow that the lease is already over.
-                    self.state = State::Idle;
-                    self.schedule_try(ctx);
-                    return;
-                }
-                self.state = State::Holding { token, valid_until };
+                self.state = State::Holding {
+                    token,
+                    valid_until: *sent_at + ttl,
+                };
                 let think = ctx.rand_range(1..250);
-                ctx.set_timer(Duration::millis(think), Timer::DoWrite { token });
+                ctx.set_timer(Duration::millis(think), Timer::Think { token });
             }
             (State::Waiting { req: current, .. }, Msg::Denied { req }) if *current == req => {
+                self.state = State::Idle;
+                self.schedule_try(ctx);
+            }
+            // The write was answered, accepted or not. Now it is safe to let go.
+            (State::Writing { token: current }, Msg::WriteReply { token, .. })
+                if *current == token =>
+            {
+                ctx.send(COORDINATOR, Msg::Release { token });
                 self.state = State::Idle;
                 self.schedule_try(ctx);
             }
@@ -91,16 +106,33 @@ impl Locker {
                     token: held,
                     valid_until,
                 },
-                Timer::DoWrite { token },
+                Timer::Think { token },
             ) if *held == token => {
-                // THE PLANTED BUG: the lease is checked now, when the write is
-                // *sent*. Nothing guards the moment it *arrives*. A delayed
-                // message or a stalled resource lets it land after a newer
-                // holder has written.
-                if ctx.now() < *valid_until {
-                    ctx.send(RESOURCE, Msg::Write { token });
+                // The lease check, with a safety margin for the work to come.
+                if ctx.now() + LEASE_MARGIN < *valid_until {
+                    self.state = State::Working { token };
+                    let work = ctx.rand_range(1..100);
+                    ctx.set_timer(Duration::millis(work), Timer::Work { token });
+                } else {
+                    ctx.note(format!("lease for token {token} too short, giving it up"));
+                    ctx.send(COORDINATOR, Msg::Release { token });
+                    self.state = State::Idle;
+                    self.schedule_try(ctx);
                 }
-                ctx.send(COORDINATOR, Msg::Release { token });
+            }
+            (State::Working { token: working }, Timer::Work { token }) if *working == token => {
+                // THE PLANTED BUG: the lease was checked before the work, and is
+                // not checked again. If a pause, a clock jump or a slow network
+                // stretched the work, the lease may be over by now, and this
+                // write can land after a newer holder's.
+                ctx.send(RESOURCE, Msg::Write { token });
+                self.state = State::Writing { token };
+                ctx.set_timer(REPLY_TIMEOUT, Timer::ReplyTimeout { token });
+            }
+            // No reply: leave without releasing. The lease will expire by itself.
+            (State::Writing { token: writing }, Timer::ReplyTimeout { token })
+                if *writing == token =>
+            {
                 self.state = State::Idle;
                 self.schedule_try(ctx);
             }

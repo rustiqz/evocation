@@ -32,6 +32,19 @@ const RESOURCE: NodeId = NodeId(1);
 /// How long a lease lasts. Short, so that faults (10 ms to 2 s) can outlast it.
 const LEASE_TTL: Duration = Duration::millis(300);
 
+/// A locker starts work only if at least this much of its lease is left.
+const LEASE_MARGIN: Duration = Duration::millis(50);
+
+/// The coordinator keeps a lease this much longer than the TTL before it hands
+/// the lock to someone else. Without faults, a write sent after a passed check
+/// arrives at most `TTL - margin + work (100 ms) + network (20 ms)` after the
+/// request was sent, which is under `TTL + grace`. So the bug only shows when a
+/// fault stretches the work. It is not a fix: faults are longer than this.
+const EXPIRY_GRACE: Duration = Duration::millis(100);
+
+/// How long the coordinator holds a lease before it expires.
+const LEASE_HOLD: Duration = Duration(LEASE_TTL.0 + EXPIRY_GRACE.0);
+
 /// Everything the three roles say to each other.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Msg {
@@ -69,8 +82,12 @@ pub enum Timer {
     Try,
     /// Locker: no answer to request `req`; give up.
     GiveUp { req: u64 },
-    /// Locker: think time is over; write to the resource.
-    DoWrite { token: u64 },
+    /// Locker: think time is over; check the lease and maybe start work.
+    Think { token: u64 },
+    /// Locker: work is done; write to the resource.
+    Work { token: u64 },
+    /// Locker: no reply to the write for `token`.
+    ReplyTimeout { token: u64 },
     /// Coordinator: the lease for `token` has run out.
     Expire { token: u64 },
 }
