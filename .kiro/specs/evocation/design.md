@@ -3,8 +3,8 @@
 ## 1. Layout
 ```
 core/              evocation-core: simulator, invariants, trace, shrink, checker
-apps/lock-service/ depends on core only
-apps/raft-kv/      depends on core only
+apps/lock-service/ depends on core, serde, serde_json
+apps/raft-kv/      depends on core, serde, serde_json
 cli/               native CLI (the only place with files and threads)
 web/               wasm wrapper + static playground
 .kiro/             specs, steering, hooks
