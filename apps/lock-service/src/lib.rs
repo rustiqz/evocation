@@ -147,7 +147,7 @@ const MIN_NODES: u32 = 3;
 /// Generous for a lock service, and keeps hostile scenario files cheap.
 const MAX_NODES: u32 = 16;
 /// Hostile scenario files must not be able to run (almost) forever.
-const MAX_EVENTS: u64 = 1_000_000;
+const MAX_EVENTS: u64 = 200_000;
 
 /// The public variants: the buggy resource first (it is the default, because
 /// finding the bug is the point of the demo).
@@ -199,7 +199,7 @@ fn run_with(config: Config, scenario: Scenario<()>) -> Result<RunReport, String>
         ));
     }
     let mut sim = Simulation::new(scenario, move |id, peers| config.build(id, peers));
-    sim.add_invariant(invariant::NoStaleWrite);
+    sim.add_invariant(invariant::NoStaleWrite::default());
     let outcome = sim.run();
     let trace = sim.trace().clone();
     Ok(RunReport {

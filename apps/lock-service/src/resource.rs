@@ -4,7 +4,7 @@ use crate::{LockNode, Msg};
 use evocation_core::{Ctx, Disk, NodeId};
 
 /// Disk key holding every accepted token, 8 bytes each, in acceptance order.
-const ACCEPTED: &str = "accepted";
+pub(crate) const ACCEPTED: &str = "accepted";
 
 /// Note texts, so tests can count accepted and rejected writes in a trace.
 pub(crate) const NOTE_ACCEPTED: &str = "accepted write, token";
