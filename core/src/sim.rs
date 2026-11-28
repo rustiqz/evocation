@@ -427,7 +427,7 @@ impl<N: Node> Simulation<N> {
                 DiskLog::Fsync => Event::Fsync { node: id },
                 DiskLog::Change { op, key, bytes } => Event::DiskChange {
                     node: id,
-                    op,
+                    op: op.to_string(),
                     key,
                     len: bytes.len(),
                     digest: fnv1a(&bytes), // so differing contents change the trace

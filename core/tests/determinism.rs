@@ -99,6 +99,13 @@ proptest! {
         prop_assert_eq!(run(original).1.hash(), run(loaded).1.hash());
     }
 
+    /// Every kind of event the chatty node produces survives a JSON round trip.
+    #[test]
+    fn trace_survives_json_lines(seed in any::<u64>()) {
+        let (_, trace) = run(scenario(seed));
+        prop_assert_eq!(Trace::from_json_lines(&trace.to_json_lines()), Ok(trace));
+    }
+
     #[test]
     fn time_never_goes_backwards(seed in any::<u64>()) {
         let (_, trace) = run(scenario(seed));
