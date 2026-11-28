@@ -22,13 +22,13 @@ Requirements R2.x, design section 10.
 
 ## M3: lock service (Nov 29-30) - branch `feat/m3-lock-service`
 Requirements R3.1, design sections 11-12.
-- [ ] `core/src/app.rs`: `AppSpec`, `RunReport` (without `shrink`)
-- [ ] Coordinator, resource, locker; `buggy` and `fenced` variants
-- [ ] Invariant `no-stale-write`; `app()`
-- [ ] Test: `buggy` fails within seeds 0..1000; one failing seed is pinned as a
+- [x] `core/src/app.rs`: `AppSpec`, `RunReport` (without `shrink`)
+- [x] Coordinator, resource, locker; `buggy` and `fenced` variants
+- [x] Invariant `no-stale-write`; `app()`
+- [x] Test: `buggy` fails within seeds 0..1000; one failing seed is pinned as a
       regression test
-- [ ] Test: `fenced` passes seeds 0..1000
-- [ ] Test: the coordinator never reissues a token across crashes
+- [x] Test: `fenced` passes seeds 0..1000
+- [x] Test: the coordinator never reissues a token across crashes
 
 ## M5: shrink and CLI (Nov 30) - branch `feat/m5-shrink-cli`
 Requirements R5.x, R6.1, design sections 13 and 15.

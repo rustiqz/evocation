@@ -59,7 +59,7 @@ of distributed algorithms. Deadline: Dec 4, 2026, 2:00 PM PT (Kiroween, Skeleton
 ## Non-functional requirements
 - N1. Determinism: no wall clock, no threads in a simulation, no real I/O, no
   HashMap/HashSet in node or simulator logic, no global state.
-- N2. Apps depend only on `evocation-core`.
+- N2. Apps depend only on `evocation-core`, `serde` and `serde_json`.
 - N3. `core` and apps compile for `wasm32-unknown-unknown`.
 - N4. Lean, readable, commented code.
 - N5. Property tests (proptest) for the framework.

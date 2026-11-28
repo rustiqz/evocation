@@ -12,7 +12,7 @@ Every change to `core/` or `apps/` must keep that promise.
 - No `HashMap` / `HashSet`. Use `BTreeMap` / `BTreeSet` / `Vec`.
 - No global or `static mut` state.
 - No floating point in simulation decisions; probabilities are integer ppm.
-- Apps depend only on `evocation-core`.
+- Apps depend only on `evocation-core`, `serde` and `serde_json`.
 - `core` and apps must build for `wasm32-unknown-unknown`.
 
 Run `./check.sh` before calling a task done.

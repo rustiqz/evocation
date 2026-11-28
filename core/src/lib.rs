@@ -3,6 +3,7 @@
 //!
 //! Reading order: [`time`] -> [`node`] -> [`scenario`] -> [`sim`] -> [`invariant`].
 
+pub mod app;
 pub mod disk;
 pub mod id;
 pub mod invariant;
@@ -15,6 +16,7 @@ pub mod sim;
 pub mod time;
 pub mod trace;
 
+pub use app::{AppSpec, RunReport};
 pub use disk::Disk;
 pub use id::{ClientId, Endpoint, NodeId, RequestId, TimerId};
 pub use invariant::{Invariant, World};

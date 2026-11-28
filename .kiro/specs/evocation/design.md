@@ -3,8 +3,8 @@
 ## 1. Layout
 ```
 core/              evocation-core: simulator, invariants, trace, shrink, checker
-apps/lock-service/ depends on core only
-apps/raft-kv/      depends on core only
+apps/lock-service/ depends on core, serde, serde_json
+apps/raft-kv/      depends on core, serde, serde_json
 cli/               native CLI (the only place with files and threads)
 web/               wasm wrapper + static playground
 .kiro/             specs, steering, hooks
@@ -116,26 +116,73 @@ errors, never panics. `shrink` is added in M5.
 lockers. All are variants of one `Node` enum. Lockers are nodes (not scenario
 clients) so that pauses and clock skew apply to them; the scenario has no client ops.
 
+**Constants:** lease TTL 300 ms; locker safety margin 50 ms; work time 1-100 ms;
+reply timeout 300 ms; coordinator grace 100 ms.
+
 **Flow:**
-1. A locker's timer fires and it sends `Acquire`, remembering its local send time.
+1. A locker's timer fires and it sends `Acquire{req}`, remembering its local send time.
 2. If the lock is free, the coordinator issues the next fencing token (strictly
    increasing), persists and fsyncs it with the holder, replies
-   `Granted{token, ttl}` and arms an expiry timer. Otherwise it replies `Denied`.
+   `Granted{req, token, ttl}` and arms an expiry timer for TTL + grace. Otherwise
+   it replies `Denied{req}`.
 3. The locker treats the lease as valid until `send time + ttl` on its own clock.
-   After a random think time it checks the lease and sends `Write{token}` to the
-   resource, then `Release{token}`.
-4. The resource records each accepted token durably (fsync before replying).
+   After a random think time (1-250 ms) it **checks the lease with a safety
+   margin**: `now + 50 ms < valid_until`. If that fails it sends `Release` and
+   goes idle.
+4. If the check passes, the locker "works" for a random 1-100 ms (a timer) and
+   then sends `Write{token}` **without checking the lease again**.
+5. The locker waits for the matching `WriteReply` (accepted or rejected) and only
+   then sends `Release{token}`. If no reply arrives within 300 ms it goes idle
+   without releasing and lets the lease expire.
+6. The resource records each accepted token durably (fsync before replying).
+
+**The planted bug:** a check-then-act gap. The lease is checked at the start of
+the work, never when the write is sent, and nothing guards the moment the write
+*arrives*. A pause, a slow or jumped clock, or a delayed message during the work
+lets a holder write after its lease has expired and a newer holder has written.
+
+**Why the grace:** the coordinator keeps a lease for TTL + 100 ms. With normal
+timing a write sent after a passed check (at most TTL - 50 ms after the Acquire
+was sent, plus 100 ms of work, plus up to 20 ms of network delay) always arrives
+before a newer holder could possibly write. So without faults the bug cannot
+show; it needs a pause, clock skew, a storm or a similar fault to open the gap.
+The 100 ms is not a fix: any fault longer than that defeats it.
+
+**Details:**
+- Each `Acquire` carries a per-locker request number `req`, echoed in `Granted`
+  and `Denied`. A locker acts only on a reply that matches its current request,
+  so a lease is never timed from the wrong send. The counter is kept on disk
+  (fsynced before each send), so a restarted locker never reuses a number and
+  cannot mistake an old reply for a new one.
+- The resource appends every accepted token to its disk, in order, and fsyncs
+  before replying. A single "highest token" value would hide a decrease after a
+  crash, so the invariant keeps the list instead (see below). After a restart the
+  fenced resource rebuilds its highest token from that list.
+- The coordinator persists `{token, holder}` with an fsync before it announces a
+  grant, and again on release and expiry. After a restart with a lease out, it
+  waits one full TTL + grace before granting again. A `Release` counts only from
+  the current holder with the current token; an expiry only for the current token.
+- `AppSpec.run` returns an error, never a panic, for any scenario it cannot run:
+  fewer than 3 or more than 16 nodes, or `max_events` above 200,000. Requests
+  to the (client-less) lock service are ignored, and faults naming missing nodes
+  are ignored by the simulator.
+- `generate` builds 5 nodes, enables torn writes, and adds 12 random faults over
+  10 s (crashes, pauses, partitions, link cuts, clock skew, network storms). The
+  lease TTL is 300 ms, so faults of 10 ms to 2 s can outlast a lease. Both
+  variants use the same scenario for a given seed.
+- Lockers retry after 5-50 ms, which keeps the lock contended.
 
 **Variants:** `buggy` (default): the resource accepts every write. `fenced`: the
 resource rejects a write whose token is lower than the highest it has accepted.
 The coordinator and locker are identical in both.
 
-**The planted bug:** the locker's lease check says nothing about when the write
-*arrives*. A delayed message, a pause or a slow clock lets a stale holder write
-after a newer holder has written.
-
-**Invariant `no-stale-write`:** the tokens accepted by the resource never
-decrease. Equal tokens are allowed (duplicates).
+**Invariant `no-stale-write`:** it remembers the accepted-token list it has
+already checked. On each event it fails if
+- the list it saw before is no longer a prefix of the current one (the resource
+  lost an accepted write, for example after a crash), or
+- a new token is lower than the one before it (equal tokens are allowed:
+  duplicates).
+Only the new entries are parsed and compared.
 
 A coordinator restart must never reissue a token, and release or expiry must
 only affect the matching token.
