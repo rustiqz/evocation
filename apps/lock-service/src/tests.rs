@@ -214,6 +214,34 @@ fn pinned_seed_replays_from_the_seed_and_from_its_scenario_json() {
 }
 
 #[test]
+fn check_gives_the_same_outcome_as_run() {
+    for seed in (0..40).chain([PINNED_SEED]) {
+        for variant in VARIANTS {
+            let json = generate(variant, seed).unwrap();
+            let report = run(variant, &json).unwrap();
+            assert_eq!(
+                check(variant, &json).unwrap(),
+                report.outcome,
+                "{variant} {seed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn trace_hash_matches_its_original_definition() {
+    // `Trace::hash` streams the JSON; it must equal FNV-1a of the whole text.
+    for variant in VARIANTS {
+        let report = report(variant, PINNED_SEED);
+        let text = report.trace.to_json_lines();
+        let original = text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+        assert_eq!(report.trace_hash, original, "{variant}");
+    }
+}
+
+#[test]
 fn pinned_seed_is_a_stale_write_by_an_expired_holder_after_a_pause() {
     let buggy = config("buggy").unwrap();
     let scenario = generate_scenario(PINNED_SEED);
@@ -598,6 +626,7 @@ fn unknown_variant_is_an_error() {
 fn bad_json_is_an_error() {
     for text in ["", "not json", "{}", "[]", "null", r#"{"seed": "x"}"#] {
         assert!(run("buggy", text).is_err(), "accepted {text:?}");
+        assert!(check("buggy", text).is_err(), "check accepted {text:?}");
         assert!(shrink("buggy", text).is_err(), "shrink accepted {text:?}");
     }
 }

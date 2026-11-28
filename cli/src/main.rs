@@ -241,10 +241,8 @@ fn hunt_command(
         seeds.end,
         pool.current_num_threads()
     );
-    let check = |seed| {
-        let scenario = (app.generate)(variant, seed)?;
-        (app.run)(variant, &scenario).map(|report| report.outcome)
-    };
+    // `check` skips copying and hashing the trace: hunting only needs outcomes.
+    let check = |seed| (app.check)(variant, &(app.generate)(variant, seed)?);
     match pool.install(|| hunt(seeds.clone(), check))? {
         None => {
             println!("no failure in seeds {}..{}", seeds.start, seeds.end);
@@ -285,11 +283,11 @@ fn shrink_command(
     scenario: &str,
     out: Option<&Path>,
 ) -> Result<Exit, String> {
-    let before = (app.run)(variant, scenario)?.outcome;
+    let before = (app.check)(variant, scenario)?;
     println!("{} ({variant})", app.name);
     println!("input:   {}", describe(&before));
     let small = (app.shrink)(variant, scenario)?;
-    let after = (app.run)(variant, &small)?.outcome;
+    let after = (app.check)(variant, &small)?;
     println!("shrunk:  {}", describe(&after));
     println!("scenario: {small}");
     if let Some(path) = out {

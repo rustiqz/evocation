@@ -20,7 +20,8 @@ mod tests;
 
 use coordinator::Coordinator;
 use evocation_core::{
-    AppSpec, Ctx, Duration, Failure, Node, NodeId, RequestId, RunReport, Scenario, Simulation, Time,
+    AppSpec, Ctx, Duration, Failure, Node, NodeId, Outcome, RequestId, RunReport, Scenario,
+    Simulation, Time,
 };
 use locker::Locker;
 use resource::Resource;
@@ -200,9 +201,9 @@ fn generate(variant: &str, seed: u64) -> Result<String, String> {
     serde_json::to_string(&generate_scenario(seed)).map_err(|e| e.to_string())
 }
 
-/// Run a scenario with an explicit configuration. Rejects scenarios the app
-/// cannot run, so that no scenario JSON can cause a panic.
-fn run_with(config: Config, scenario: Scenario<()>) -> Result<RunReport, String> {
+/// Build the cluster for a scenario, with its invariant. Rejects scenarios the
+/// app cannot run, so that no scenario JSON can cause a panic.
+fn simulation(config: Config, scenario: Scenario<()>) -> Result<Simulation<LockNode>, String> {
     if !(MIN_NODES..=MAX_NODES).contains(&scenario.nodes) {
         return Err(format!(
             "the lock service needs {MIN_NODES} to {MAX_NODES} nodes, got {}",
@@ -217,13 +218,24 @@ fn run_with(config: Config, scenario: Scenario<()>) -> Result<RunReport, String>
     }
     let mut sim = Simulation::new(scenario, move |id, peers| config.build(id, peers));
     sim.add_invariant(invariant::NoStaleWrite::default());
+    Ok(sim)
+}
+
+/// Run a scenario with an explicit configuration and keep the trace.
+fn run_with(config: Config, scenario: Scenario<()>) -> Result<RunReport, String> {
+    let mut sim = simulation(config, scenario)?;
     let outcome = sim.run();
-    let trace = sim.trace().clone();
+    let trace = sim.into_trace(); // moved out, not copied
     Ok(RunReport {
         outcome,
         trace_hash: trace.hash(),
         trace,
     })
+}
+
+/// Run a scenario with an explicit configuration; only the outcome.
+fn check_with(config: Config, scenario: Scenario<()>) -> Result<Outcome, String> {
+    Ok(simulation(config, scenario)?.run())
 }
 
 fn parse(scenario_json: &str) -> Result<Scenario<()>, String> {
@@ -234,20 +246,23 @@ fn run(variant: &str, scenario_json: &str) -> Result<RunReport, String> {
     run_with(config(variant)?, parse(scenario_json)?)
 }
 
+fn check(variant: &str, scenario_json: &str) -> Result<Outcome, String> {
+    check_with(config(variant)?, parse(scenario_json)?)
+}
+
 /// Shrink a failing scenario with an explicit configuration.
 fn shrink_with(config: Config, scenario: &Scenario<()>) -> Result<Scenario<()>, String> {
     // Say clearly why a scenario cannot be shrunk before handing it over.
-    let outcome = run_with(config, scenario.clone())?.outcome;
+    let outcome = check_with(config, scenario.clone())?;
     if Failure::of(&outcome).is_none() {
         return Err(format!(
             "the scenario does not fail an invariant (outcome: {outcome:?}), so there is nothing to shrink"
         ));
     }
     // Shrinking only deletes faults and lowers the deadline, so every candidate
-    // is as valid as the input and `run_with` cannot fail on it.
+    // is as valid as the input and `check_with` cannot fail on it.
     evocation_core::shrink(scenario, |candidate| {
-        let outcome = run_with(config, candidate.clone()).ok()?.outcome;
-        Failure::of(&outcome)
+        Failure::of(&check_with(config, candidate.clone()).ok()?)
     })
 }
 
@@ -263,6 +278,7 @@ pub fn app() -> AppSpec {
         variants: &VARIANTS,
         generate,
         run,
+        check,
         shrink,
     }
 }
