@@ -189,3 +189,34 @@ proptest! {
         prop_assert_eq!(back, Ok(trace));
     }
 }
+
+#[test]
+fn invariants_are_checked_after_every_single_step() {
+    use std::{cell::Cell, rc::Rc};
+
+    /// Passes always, but counts how often it was asked.
+    struct Counter(Rc<Cell<u64>>);
+    impl Invariant<Journal> for Counter {
+        fn name(&self) -> &str {
+            "counter"
+        }
+        fn check(&mut self, _: &World<Journal>) -> Result<(), String> {
+            self.0.set(self.0.get() + 1);
+            Ok(())
+        }
+    }
+
+    let calls = Rc::new(Cell::new(0));
+    let mut sim = Simulation::new(scenario(0), |_, _| Journal { sync: true });
+    sim.add_invariant(Counter(calls.clone()));
+
+    let mut steps = 0;
+    while sim.step().is_none() {
+        steps += 1;
+        assert_eq!(calls.get(), steps, "after step {steps}");
+    }
+    assert!(
+        steps > 10,
+        "only {steps} steps: the test would prove little"
+    );
+}
