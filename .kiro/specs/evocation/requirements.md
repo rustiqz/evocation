@@ -49,7 +49,7 @@ of distributed algorithms. Deadline: Dec 4, 2026, 2:00 PM PT (Kiroween, Skeleton
 - R5.2 Shrinking is deterministic.
 
 ### Front ends (M6)
-- R6.1 CLI: `run`, `hunt` (parallel), `replay`, `shrink`.
+- R6.1 CLI: `list`, `run`, `hunt` (parallel), `replay`, `shrink`.
 - R6.2 Web playground (WASM + plain JS) on GitHub Pages: app picker, hunt, shrink,
   step-through timeline, per-node state.
 - R6.3 Optional hunt farm on a DigitalOcean droplet publishing results; the
@@ -63,7 +63,8 @@ of distributed algorithms. Deadline: Dec 4, 2026, 2:00 PM PT (Kiroween, Skeleton
 - N3. `core` and apps compile for `wasm32-unknown-unknown`.
 - N4. Lean, readable, commented code.
 - N5. Property tests (proptest) for the framework.
-- N6. `.kiro/` is committed. No CLAUDE.md, AGENTS.md or tool-specific folders.
+- N6. `.kiro/` is committed. CLAUDE.md, AGENTS.md and other tool-specific files
+  are never committed.
 - N7. MIT license.
 
 ## Out of scope

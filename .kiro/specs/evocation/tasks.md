@@ -1,37 +1,74 @@
 # Evocation: Tasks
 
-Deadline: Dec 4, 2026, 2:00 PM PT. Items slip from the bottom of the list.
+Deadline: **Dec 4, 2026, 2:00 PM PT**. One milestone = one branch = one PR.
+Items slip from the bottom of the list.
 
-## Nov 28: M0 + M1
+## M0 + M1: simulator core (Nov 28) - done
 - [x] Workspace, clippy bans, check script
 - [x] time, ids, rng, queue, disk, net, node/ctx, scenario, sim, trace
 - [x] Determinism test + property tests (queue, disk, network)
 
-## Nov 29: M2, start M3
-- [ ] Invariant + World, violation outcome, trace file I/O, replay
-- [ ] Lock service: nodes and clients
+## M2: invariants and replay (Nov 29) - branch `feat/m2-invariants-replay`
+Requirements R2.x, design section 10.
+- [ ] `invariant.rs`: `World`, `Invariant`
+- [ ] `add_invariant`, `Outcome::Violation`, `Event::Violation`
+- [ ] `Trace::from_json_lines`; event fields deserializable
+- [ ] Fix: `with_random_faults` must not generate `CutLink` with `from == to`
+      (handle a 1-node cluster)
+- [ ] Test: a toy node loses an unsynced write after a crash; an invariant catches
+      it; a seed in a bounded range fails and reproduces the same violation and a
+      byte-identical trace, also from the scenario saved as JSON
+- [ ] Property test: trace to JSON lines and back
 
-## Nov 30: M3 + M5 + CLI
-- [ ] Planted bug found by hunt; fixed variant clean; pinned regression seed
-- [ ] Shrinker
-- [ ] CLI: run, hunt, replay, shrink
+## M3: lock service (Nov 29-30) - branch `feat/m3-lock-service`
+Requirements R3.1, design sections 11-12.
+- [ ] `core/src/app.rs`: `AppSpec`, `RunReport` (without `shrink`)
+- [ ] Coordinator, resource, locker; `buggy` and `fenced` variants
+- [ ] Invariant `no-stale-write`; `app()`
+- [ ] Test: `buggy` fails within seeds 0..1000; one failing seed is pinned as a
+      regression test
+- [ ] Test: `fenced` passes seeds 0..1000
+- [ ] Test: the coordinator never reissues a token across crashes
 
-## Dec 1: M6 web
-- [ ] AppSpec registry, wasm wrapper, playground
-- [ ] Deployed on GitHub Pages
+## M5: shrink and CLI (Nov 30) - branch `feat/m5-shrink-cli`
+Requirements R5.x, R6.1, design sections 13 and 15.
+- [ ] `shrink.rs`; add `shrink` to `AppSpec`
+- [ ] Property tests: result still fails the same invariant, is never larger,
+      and shrinking is deterministic
+- [ ] CLI: list, run, hunt (parallel), replay, shrink
+- [ ] Test: the pinned lock-service seed shrinks to fewer faults
 
-## Dec 2: M4 Raft
-- [ ] Election, replication, persistence, get/put/cas
-- [ ] Four safety invariants; hunt until clean
+## M6: web playground (Dec 1) - branch `feat/m6-web`
+Requirements R6.2, design sections 14 and 16.
+- [ ] `Event::State` snapshots and `describe()` for the lock service
+- [ ] wasm wrapper and static UI
+- [ ] GitHub Actions deploy to Pages; live URL works
+- [ ] Verify browser and CLI trace hashes match for the same seed
 
-## Dec 3: finish and submit
-- [ ] Linearizability checker + KV model
-- [ ] Parallel runner; droplet hunt farm
-- [ ] README, demo script, video, submit
+## M4: Raft KV (Dec 2) - branch `feat/m4-raft-kv`
+Requirements R4.1, design section 17.
+- [ ] Election, replication, persistence
+- [ ] KV `get/put/cas`, client workload, `describe()`
+- [ ] Four safety invariants; `app()` added to CLI and web
+- [ ] Hunt seeds 0..10000 clean (fix bugs until it is)
+
+## Checker (Dec 3) - branch `feat/linearizability`
+Requirements R4.2, design section 18.
+- [ ] `lin.rs` + KV model
+- [ ] Tests: accepts sequential and valid concurrent histories; rejects
+      hand-built bad ones; handles pending operations
+- [ ] Raft passes with the checker on
+
+## Submit (Dec 3) - branch `feat/release`
+- [ ] README: what, why, live URL, quickstart, architecture, determinism rules,
+      known limitations
+- [ ] `demo.sh`: hunt, shrink, replay
+- [ ] Hunt farm on droplet (optional)
+- [ ] Video recorded; submission sent
 
 ## Dec 4
 - [ ] Emergency buffer only
 
 ## Kiro artifacts
-- [ ] `.kiro/steering/determinism.md`
-- [ ] `.kiro/hooks/` (create in the Kiro IDE: run determinism tests on save)
+- [x] `.kiro/steering/determinism.md`, `.kiro/steering/workflow.md`
+- [ ] `.kiro/hooks/`: run `cargo test -p evocation-core` on save of core files

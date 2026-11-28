@@ -71,21 +71,148 @@ pausing a paused or down node do nothing.
 Invoke time is when the client sends; return time is when the response reaches the
 client. An operation without a response is pending.
 
-## 10. Invariants, trace, replay
-`check(&World)` runs after every event. World exposes true time, node states
-(if up), disks and history. The trace is a list of entries serialized as JSON lines;
-its hash backs the determinism and replay tests. A seed is valid for one build.
+## 10. Invariants, trace, replay (M2)
+- `core/src/invariant.rs`:
+  - `World<N>`: read-only view with true time, node ids, `node(id)` (None while
+    crashed), `disk(id)` and the client history.
+  - `trait Invariant<N: Node> { fn name(&self) -> &str;
+    fn check(&mut self, world: &World<N>) -> Result<(), String>; }`
+    `&mut self` lets an invariant remember earlier states.
+- `Simulation::add_invariant`. All invariants are checked, in registration order,
+  after every processed event.
+- New outcome `Violation { invariant, event_index, time, message }`. The first
+  violation ends the run; later `step()` calls return the same outcome. An
+  `Event::Violation` entry is appended to the trace.
+- `Trace` gains `Deserialize` and `from_json_lines` (returns `Result`). All event
+  fields become owned, deserializable types. File I/O stays in `cli`.
+- The trace hash backs the determinism and replay tests. A seed is valid for one build.
 
-## 11. Shrinking
-Delta debugging over faults, then client operations. A removal is kept only if the
-same invariant still fails.
+## 11. Apps and the AppSpec boundary
+`core/src/app.rs` defines the type-erased boundary used by `cli` and `web`:
+```rust
+pub struct RunReport {
+    pub outcome: Outcome,
+    pub trace: Trace,
+    pub trace_hash: u64,
+}
+pub struct AppSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub variants: &'static [&'static str],           // first is the default
+    /// Scenario generated from a seed, as JSON.
+    pub generate: fn(variant: &str, seed: u64) -> Result<String, String>,
+    /// Run a scenario given as JSON (build nodes, add invariants, run).
+    pub run: fn(variant: &str, scenario_json: &str) -> Result<RunReport, String>,
+    /// Shrink a failing scenario; returns the smaller scenario as JSON (M5).
+    pub shrink: fn(variant: &str, scenario_json: &str) -> Result<String, String>,
+}
+```
+Each app exposes `pub fn app() -> AppSpec`. Unknown variants and bad JSON are
+errors, never panics. `shrink` is added in M5.
 
-## 12. Linearizability
-Wing & Gong search with memoization over a pluggable sequential `Model`. Pending
-operations may take effect at any point after invocation, or never.
+## 12. Lock service (M3)
+**Cluster:** node 0 is the coordinator, node 1 the resource, nodes 2.. are
+lockers. All are variants of one `Node` enum. Lockers are nodes (not scenario
+clients) so that pauses and clock skew apply to them; the scenario has no client ops.
 
-## 13. Apps
-- **lock-service**: coordinator, resource and clients are variants of one `Node`
-  type. A pause or clock skew makes a client act on an expired lease. The buggy
-  resource accepts it; the fixed resource checks fencing tokens.
-- **raft-kv**: persist term, vote and log, fsync before replying.
+**Flow:**
+1. A locker's timer fires and it sends `Acquire`, remembering its local send time.
+2. If the lock is free, the coordinator issues the next fencing token (strictly
+   increasing), persists and fsyncs it with the holder, replies
+   `Granted{token, ttl}` and arms an expiry timer. Otherwise it replies `Denied`.
+3. The locker treats the lease as valid until `send time + ttl` on its own clock.
+   After a random think time it checks the lease and sends `Write{token}` to the
+   resource, then `Release{token}`.
+4. The resource records each accepted token durably (fsync before replying).
+
+**Variants:** `buggy` (default): the resource accepts every write. `fenced`: the
+resource rejects a write whose token is lower than the highest it has accepted.
+The coordinator and locker are identical in both.
+
+**The planted bug:** the locker's lease check says nothing about when the write
+*arrives*. A delayed message, a pause or a slow clock lets a stale holder write
+after a newer holder has written.
+
+**Invariant `no-stale-write`:** the tokens accepted by the resource never
+decrease. Equal tokens are allowed (duplicates).
+
+A coordinator restart must never reissue a token, and release or expiry must
+only affect the matching token.
+
+## 13. Shrinking (M5)
+`core/src/shrink.rs`, generic over the scenario's request type, taking a function
+that runs a scenario and returns the violated invariant's name, if any.
+1. Confirm the input fails.
+2. ddmin over faults, then over client ops: remove chunks, halving the chunk size;
+   keep a removal only if the **same invariant** still fails. Repeat both passes
+   until nothing changes.
+3. Then lower `deadline` to the violation time.
+Deterministic, and the result is never larger than the input.
+
+## 14. State snapshots for viewers
+After a handler runs, if `describe()` is not null and differs from the node's
+last value, append `Event::State { node, state }`. Viewers rebuild any node's
+state at any step from the trace alone.
+
+## 15. CLI (M5/M6)
+Dependencies: `clap` (derive), `rayon`. The only crate with files and threads.
+```
+evocation list
+evocation run    --app A [--variant V] --seed N [--trace out.jsonl]
+evocation hunt   --app A [--variant V] [--seeds 0..10000] [--jobs N]
+evocation replay --app A [--variant V] --file scenario.json [--trace out.jsonl]
+evocation shrink --app A [--variant V] (--seed N | --file f.json) [--out min.json]
+```
+`hunt` reports the **lowest** failing seed whatever the thread timing, and treats
+`EventLimit` as a failure to report. `run` and `replay` print outcome and trace
+hash. Exit code: 0 clean, 1 violation found, 2 usage or input error.
+
+## 16. Web playground (M6)
+- `web/` is a `cdylib` using `wasm-bindgen`, exposing `list_apps`, `hunt(app,
+  variant, start, count)`, `run`, `shrink`; all values cross as JSON strings.
+  Seeds cross as strings (JavaScript numbers cannot hold every u64).
+- `web/static/`: plain HTML, CSS and JS modules, no framework. Hunt runs in small
+  chunks (or a Web Worker) so the page stays responsive.
+- UI: app and variant picker, Hunt, seed box, Shrink, event timeline with
+  step/jump controls, per-node state panel, message list, violation highlighted,
+  trace hash shown (to compare with the CLI).
+- GitHub Actions builds the WASM and deploys to GitHub Pages on push to `main`.
+- The playground never depends on a server.
+
+## 17. Raft KV (M4)
+- 5 nodes. `Msg`: RequestVote and AppendEntries with their replies. `Timer`:
+  Election (randomised via `ctx.rand_range`), Heartbeat.
+- `currentTerm`, `votedFor` and the log are written **and fsynced** before any
+  message or response that depends on them. Must be correct with torn writes.
+- A new leader appends a no-op. A leader commits by counting replicas only for
+  entries of its current term.
+- `Request`: `Get`, `Put`, `Cas`, all (including reads) go through the log.
+  `Response`: `Value`, `Ok`, `CasFailed`, `NotLeader{hint}`.
+- `NotLeader` is sent only if the operation was **not** appended. If the outcome
+  is unknown, send nothing (the operation stays pending).
+- Invariants: election safety (at most one leader per term, remembered across the
+  run), log matching, leader completeness, state-machine safety.
+- The scenario has random client ops over a few keys.
+
+## 18. Linearizability checker (R4.2)
+`core/src/lin.rs`: Wing & Gong search with memoization on (set of linearized
+ops, model state), over a pluggable model:
+```rust
+pub trait Model {
+    type State: Clone + Ord;
+    type Request;
+    type Response;
+    fn init(&self) -> Self::State;
+    /// Next state if `resp` is a legal answer (`None` = pending, any answer).
+    fn apply(&self, s: &Self::State, req: &Self::Request,
+             resp: Option<&Self::Response>) -> Option<Self::State>;
+}
+```
+Pending ops may take effect at any point after invocation, or never. `NotLeader`
+ops are excluded. The KV history is checked per key to keep the search small. A
+search budget reports `Unknown` rather than hanging. It runs after a simulation
+ends and its failure is reported as invariant `linearizability`.
+
+## 19. Hunt farm (optional, R6.3)
+A script run on the droplet that executes `evocation hunt` over large seed ranges
+and writes a static summary. Nothing else depends on it.
