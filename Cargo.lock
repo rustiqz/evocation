@@ -204,6 +204,8 @@ name = "lock-service"
 version = "0.1.0"
 dependencies = [
  "evocation-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
