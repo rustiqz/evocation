@@ -12,14 +12,16 @@
 //! - **`NotLeader`** answers are left out: the server promises it did not
 //!   append the command, so the operation did not happen.
 //! - **Pending** operations (no answer by the end of the run) may have taken
-//!   effect at any point after their invocation, or never.
+//!   effect at any point after their invocation, or never. Each one can
+//!   double the search, so those that cannot matter are dropped first (see
+//!   [`prune`]).
 //!
 //! It runs once, after a run that completed with the invariants intact.
 
 use crate::{RaftNode, Request, Response};
 use evocation_core::lin::{self, Model, Operation, Verdict};
 use evocation_core::{HistoryEntry, Time};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Reported when no valid order exists.
 pub const LINEARIZABILITY: &str = "linearizability";
@@ -28,7 +30,8 @@ pub const LINEARIZABILITY: &str = "linearizability";
 pub const LINEARIZABILITY_UNKNOWN: &str = "linearizability-unknown";
 
 /// Work allowed for one run's whole history (see [`lin::check`]). Correct
-/// servers on seeds 0..2000 need at most about 40,000. The limit stops hostile
+/// servers on seeds 0..2000 need at most 135 once pending operations are
+/// pruned (39,533 before pruning). The limit stops hostile
 /// scenarios: used up, it costs about 0.5 s and 25 MB (mostly the memo table).
 pub(crate) const BUDGET: u64 = 2_000_000;
 
@@ -101,8 +104,64 @@ pub(crate) fn operations<'a>(
         .collect()
 }
 
-/// Check every key, sharing `budget` fairly. Keys go in `BTreeMap` order, so
-/// the result is deterministic. Before each key is checked it gets the
+/// Drop the pending operations of one key that cannot change the verdict.
+///
+/// Network storms leave many writes unanswered, and the search may have to try
+/// each of them both ways: taken effect, or not. Two kinds are dropped:
+/// - every unanswered `Get`;
+/// - every unanswered `Put` or `Cas` whose new value appears in no answered
+///   `Get` value, no `CasFailed` current value and no `Cas` expected value
+///   (answered or not) on this key: a value nobody **observed**.
+///
+/// Why the verdict stays the same, in both directions:
+/// - If the pruned history is linearizable, so is the full one: an unanswered
+///   operation may always be treated as never having happened.
+/// - If the full history has a valid order, remove the dropped operations from
+///   it. An unanswered `Get` changes nothing. An unanswered write of an
+///   unobserved value `v` leaves the key holding `v`; until something
+///   overwrites `v`, no answered operation can come next (an answered `Get`
+///   would return `v`, a `Cas` would expect `v` or report it as current), so
+///   only unanswered operations that had no effect can (a pending `Get`, or a
+///   `Cas` expecting something else, which failed). Remove those too, as never
+///   having happened. The overwrite then leaves the same state as before. So a
+///   value nobody saw was overwritten before anyone could see it, and the
+///   order without it is valid too.
+pub(crate) fn prune(ops: Vec<NumberedOp>) -> Vec<NumberedOp> {
+    let mut observed: BTreeSet<&str> = BTreeSet::new();
+    for (_, op) in &ops {
+        if let Request::Cas {
+            expected: Some(v), ..
+        } = &op.request
+        {
+            observed.insert(v);
+        }
+        if let Some((_, Response::Value(Some(v)) | Response::CasFailed { current: Some(v) })) =
+            &op.returned
+        {
+            observed.insert(v);
+        }
+    }
+    let keep: Vec<bool> = ops
+        .iter()
+        .map(|(_, op)| {
+            op.returned.is_some()
+                || match &op.request {
+                    Request::Get { .. } => false,
+                    Request::Put { value: new, .. } | Request::Cas { new, .. } => {
+                        observed.contains(new.as_str())
+                    }
+                }
+        })
+        .collect();
+    ops.into_iter()
+        .zip(keep)
+        .filter_map(|(op, keep)| keep.then_some(op))
+        .collect()
+}
+
+/// Check every key, sharing `budget` fairly. Each key's operations are first
+/// [pruned](prune). Keys go in `BTreeMap` order, so the result is
+/// deterministic. Before each key is checked it gets the
 /// remaining budget divided by the number of keys still to check, and hands
 /// back what it does not use, for the keys after it. So:
 /// - all keys together never use more than `budget`;
@@ -115,15 +174,17 @@ pub(crate) fn check_operations(
     ops: &[NumberedOp],
     budget: &mut u64,
 ) -> Result<(), (&'static str, String)> {
-    let mut by_key: BTreeMap<&str, Vec<&NumberedOp>> = BTreeMap::new();
+    let mut by_key: BTreeMap<&str, Vec<NumberedOp>> = BTreeMap::new();
     for op in ops {
-        by_key.entry(key(&op.1.request)).or_default().push(op);
+        by_key
+            .entry(key(&op.1.request))
+            .or_default()
+            .push(op.clone());
     }
     let keys = by_key.len() as u64;
     let mut unknown = None;
     for (checked, (key, key_ops)) in (0..).zip(by_key) {
-        let numbers: Vec<u64> = key_ops.iter().map(|(n, _)| *n).collect();
-        let list: Vec<_> = key_ops.into_iter().map(|(_, op)| op.clone()).collect();
+        let (numbers, list): (Vec<u64>, Vec<_>) = prune(key_ops).into_iter().unzip();
         let mut share = *budget / (keys - checked);
         *budget -= share;
         let verdict = lin::check(&KeyModel, &list, &mut share);
@@ -137,7 +198,7 @@ pub(crate) fn check_operations(
                 unknown.get_or_insert_with(|| {
                     format!(
                         "key {key:?}: the search ran out of its share of the budget on \
-                         its {} operations, so linearizability is not shown",
+                         its {} operations (after pruning), so linearizability is not shown",
                         list.len()
                     )
                 });
@@ -467,5 +528,140 @@ mod tests {
         let (invariant, message) = check_operations(&ops, &mut budget).unwrap_err();
         assert_eq!(invariant, LINEARIZABILITY, "{message}");
         assert!(message.contains("key \"b\""), "{message}");
+    }
+
+    // ----- pruning -----
+
+    /// Which of `history` (by position) survive pruning.
+    fn kept(history: Vec<Operation<Request, Response>>) -> Vec<u64> {
+        prune((0..).zip(history).collect())
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    #[test]
+    fn pruning_drops_every_unanswered_get() {
+        let pending_get = pending(0, Request::Get { key: "a".into() });
+        assert_eq!(kept(vec![pending_get, get(1, 2, None)]), [1]);
+    }
+
+    #[test]
+    fn pruning_drops_unanswered_writes_of_values_nobody_observed() {
+        // Nothing reads x or y, so the pending put and Cas go; answered
+        // operations always stay.
+        let history = vec![
+            pending(0, put_request("x")),
+            pending(0, cas_request(None, "y")),
+            put(1, 2, "z"),
+            get(3, 4, Some("z")),
+        ];
+        assert_eq!(kept(history), [2, 3]);
+    }
+
+    #[test]
+    fn pruning_keeps_an_unanswered_write_whose_value_is_observed() {
+        // Read later by a Get.
+        assert_eq!(
+            kept(vec![pending(0, put_request("x")), get(5, 6, Some("x"))]),
+            [0, 1]
+        );
+        // Reported by a failed Cas.
+        let history = vec![
+            pending(0, put_request("x")),
+            cas(5, 6, Some("w"), "y", failed(Some("x"))),
+        ];
+        assert_eq!(kept(history), [0, 1]);
+        // Only expected by a Cas, answered or not.
+        let history = vec![
+            pending(0, put_request("x")),
+            pending(5, cas_request(Some("x"), "y")),
+        ];
+        assert_eq!(kept(history), [0]);
+        let history = vec![
+            pending(0, cas_request(None, "x")),
+            cas(5, 6, Some("x"), "y", Response::Ok),
+        ];
+        assert_eq!(kept(history), [0, 1]);
+    }
+
+    #[test]
+    fn pruning_looks_only_at_the_key_itself() {
+        // "x" is read on key b, not on a: the pending put on a is not needed.
+        // `check_operations` prunes per key, so the violation on a stays.
+        let history = vec![
+            pending(0, put_request("x")),
+            on_b(put(0, 1, "x")),
+            on_b(get(2, 3, Some("x"))),
+            get(4, 5, Some("q")),
+        ];
+        let ops: Vec<NumberedOp> = (0..).zip(history).collect();
+        let mut budget = BUDGET;
+        let (invariant, message) = check_operations(&ops, &mut budget).unwrap_err();
+        assert_eq!(invariant, LINEARIZABILITY);
+        assert!(message.contains("key \"a\""), "{message}");
+    }
+
+    #[test]
+    fn pruning_never_changes_the_verdict_on_100000_random_histories() {
+        use evocation_core::rng::{self, Domain};
+        // Small histories over one key with values from {v0, v1, v2}, many
+        // operations unanswered, answers drawn at random (so many histories are
+        // not linearizable). Deterministic: every draw comes from a keyed stream.
+        let value = |r: &mut _| format!("v{}", rng::between(r, 0, 2));
+        let maybe = |r: &mut _| (rng::between(r, 0, 3) > 0).then(|| value(r));
+        let (mut pass, mut fail, mut dropped) = (0, 0, 0);
+        for i in 0..100_000 {
+            let mut r = rng::stream(i, Domain::Scenario, u64::MAX, 7);
+            let n = rng::between(&mut r, 1, 8);
+            let history: Vec<_> = (0..n)
+                .map(|_| {
+                    let from = rng::between(&mut r, 0, 12);
+                    let to = from + rng::between(&mut r, 0, 6);
+                    let (request, response) = match rng::between(&mut r, 0, 2) {
+                        0 => (
+                            Request::Get { key: "a".into() },
+                            Response::Value(maybe(&mut r)),
+                        ),
+                        1 => (put_request(&value(&mut r)), Response::Ok),
+                        _ => {
+                            let expected = maybe(&mut r);
+                            let request = cas_request(expected.as_deref(), &value(&mut r));
+                            let response = match rng::between(&mut r, 0, 1) {
+                                0 => Response::Ok,
+                                _ => Response::CasFailed {
+                                    current: maybe(&mut r),
+                                },
+                            };
+                            (request, response)
+                        }
+                    };
+                    let answered = rng::between(&mut r, 0, 1) == 0;
+                    op(from, answered.then_some(to), request, response)
+                })
+                .collect();
+            let pruned: Vec<_> = prune((0..).zip(history.clone()).collect())
+                .into_iter()
+                .map(|(_, op)| op)
+                .collect();
+            dropped += history.len() - pruned.len();
+            let ok =
+                |h: &[Operation<Request, Response>]| match lin::check(&KeyModel, h, &mut 1_000_000)
+                {
+                    Verdict::Linearizable => true,
+                    Verdict::NotLinearizable { .. } => false,
+                    Verdict::Unknown => panic!("history {i} ran out of budget"),
+                };
+            let before = ok(&history);
+            assert_eq!(before, ok(&pruned), "history {i}: {history:?}");
+            if before {
+                pass += 1;
+            } else {
+                fail += 1;
+            }
+        }
+        // Not vacuous: both verdicts are common, and pruning really drops.
+        assert!(pass > 20_000 && fail > 20_000, "{pass} pass, {fail} fail");
+        assert!(dropped > 50_000, "{dropped} dropped");
     }
 }
