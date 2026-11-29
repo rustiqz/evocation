@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::invariants::{ELECTION_SAFETY, LEADER_COMPLETENESS, LOG_MATCHING, STATE_MACHINE_SAFETY};
-use evocation_core::{Duration, Endpoint, Event, Fault, Invariant, Node, TimedFault, Trace, World};
+use evocation_core::{Endpoint, Invariant, Node, Trace, World};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -231,7 +231,7 @@ fn a_crashed_leader_is_replaced_and_catches_up_after_restart() {
 /// When fault `f` is over (a clock skew is permanent: over at once).
 fn fault_end(f: &TimedFault) -> Time {
     let length = match &f.fault {
-        Fault::Crash { down_for, .. } => *down_for,
+        Fault::Crash { down_for, .. } | Fault::Amnesia { down_for, .. } => *down_for,
         Fault::Pause { duration, .. }
         | Fault::Partition { duration, .. }
         | Fault::CutLink { duration, .. }
@@ -972,12 +972,100 @@ fn shrinking_a_stale_read_keeps_linearizability() {
 #[test]
 fn the_correct_variant_is_still_the_default_and_unchanged() {
     assert_eq!(VARIANTS[0], "correct");
-    // Both variants get the same scenario for a seed.
+    // `correct` and `stale-reads` get the same scenario for a seed.
     assert_eq!(generate("correct", 53), generate(STALE_READS, 53));
     // `correct` runs with every bug off.
     let json = generate("correct", 7).unwrap();
     assert_eq!(
         run("correct", &json).unwrap().trace_hash,
         report(CORRECT, 7).trace_hash
+    );
+}
+
+// ----- the amnesia variant -----
+
+#[test]
+fn amnesia_adds_wipes_to_the_correct_scenario_and_nothing_else() {
+    for seed in [0, 17, 453] {
+        let plain = generate_scenario(seed);
+        let amnesia: Scenario<Request> =
+            serde_json::from_str(&generate(AMNESIA, seed).unwrap()).unwrap();
+        // Same ops; same normal faults, in the same order.
+        assert_eq!(amnesia.ops, plain.ops);
+        let (wipes, normal): (Vec<_>, Vec<_>) = amnesia
+            .faults
+            .into_iter()
+            .partition(|f| matches!(f.fault, Fault::Amnesia { .. }));
+        assert_eq!(normal, plain.faults, "seed {seed}");
+        assert_eq!(wipes.len() as u64, AMNESIA_FAULTS);
+    }
+    // The servers are the correct ones.
+    let json = generate(AMNESIA, 7).unwrap();
+    assert_eq!(
+        run(AMNESIA, &json).unwrap().trace_hash,
+        run_with(CORRECT, parse(&json).unwrap()).unwrap().trace_hash
+    );
+}
+
+/// With variant `amnesia`, every failing seed in 0..500 and its invariant.
+fn amnesia_failures() -> Vec<(u64, String)> {
+    (0..500)
+        .filter_map(|seed| {
+            let outcome = check(AMNESIA, &generate(AMNESIA, seed).unwrap()).unwrap();
+            // A wipe breaks the Raft guarantees themselves, so a failure must
+            // be a violation (never an event limit or an unknown verdict).
+            match outcome {
+                Outcome::Completed => None,
+                Outcome::Violation { invariant, .. } if invariant != "linearizability-unknown" => {
+                    Some((seed, invariant))
+                }
+                other => panic!("seed {seed}: {other:?}"),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn amnesia_breaks_correct_servers_and_the_invariants_notice() {
+    let failures = amnesia_failures();
+    println!(
+        "amnesia: {} of 500 seeds fail: {failures:?}",
+        failures.len()
+    );
+    // Pinned for this build (AMNESIA_FAULTS = 6): 14 seeds, 13 as
+    // leader-completeness and seed 394 as state-machine-safety.
+    assert_eq!(failures.len(), 14);
+    assert_eq!(failures[0], (17, LEADER_COMPLETENESS.to_string()));
+    let sms: Vec<u64> = failures
+        .iter()
+        .filter(|(_, inv)| inv == STATE_MACHINE_SAFETY)
+        .map(|&(seed, _)| seed)
+        .collect();
+    assert_eq!(sms, [394]);
+}
+
+#[test]
+fn shrinking_an_amnesia_failure_keeps_a_wipe_and_the_invariant() {
+    let big = scenario_of(AMNESIA, 17);
+    let small = shrink_with(CORRECT, &big).unwrap();
+    let outcome = check_with(CORRECT, small.clone()).unwrap();
+    assert_eq!(violated(&outcome), Some(LEADER_COMPLETENESS));
+    // The failure needs the wipes: no Amnesia, no violation.
+    assert!(
+        small
+            .faults
+            .iter()
+            .any(|f| matches!(f.fault, Fault::Amnesia { .. }))
+    );
+    let mut without = small.clone();
+    without
+        .faults
+        .retain(|f| !matches!(f.fault, Fault::Amnesia { .. }));
+    assert_eq!(check_with(CORRECT, without).unwrap(), Outcome::Completed);
+    println!(
+        "amnesia seed 17 shrinks to {} faults and {} ops: {:#?}",
+        small.faults.len(),
+        small.ops.len(),
+        small.faults
     );
 }

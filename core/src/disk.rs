@@ -108,6 +108,13 @@ impl Disk {
         lost
     }
 
+    /// The disk is replaced or its data directory erased: durable data and
+    /// pending writes are all gone.
+    pub(crate) fn wipe(&mut self) {
+        self.durable.clear();
+        self.pending.clear();
+    }
+
     /// Apply the oldest `n` pending ops to durable storage.
     fn commit(&mut self, n: usize) {
         for op in self.pending.drain(..n) {
@@ -157,6 +164,19 @@ mod tests {
             prop_assert_eq!(disk.crash(0), unsynced.len());
             prop_assert_eq!(disk.durable, expected);
         }
+    }
+
+    #[test]
+    fn wipe_erases_durable_and_pending_data() {
+        let mut d = Disk::default();
+        d.write("a", vec![1]);
+        d.fsync();
+        d.write("b", vec![2]);
+        d.wipe();
+        assert_eq!(d.read("a"), None);
+        assert_eq!(d.read("b"), None);
+        assert_eq!(d.read_durable("a"), None);
+        assert_eq!(d.pending_len(), 0);
     }
 
     #[test]

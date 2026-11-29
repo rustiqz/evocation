@@ -3,7 +3,7 @@
 // For every variant of each app below and seeds 0..200 (200 excluded) plus
 // 453, the wasm build and `evocation run` must report the same outcome and
 // trace hash. For the listed shrink seeds (lock-service buggy 11 and 453,
-// raft-kv stale-reads 53), the shrunk scenarios must be identical.
+// raft-kv stale-reads 53 and amnesia 17), the shrunk scenarios must be identical.
 // Exits 1 on any mismatch, 2 if something cannot run at all.
 //
 // Usage: node web/compare.mjs [path/to/pkg] [path/to/evocation]
@@ -21,8 +21,12 @@ const run = promisify(execFile);
 
 const SEEDS = [...Array.from({ length: 200 }, (_, i) => String(i)), "453"];
 const APPS = [
-  { app: "lock-service", variants: ["buggy", "fenced"], shrink: { variant: "buggy", seeds: ["11", "453"] } },
-  { app: "raft-kv", variants: ["correct", "stale-reads"], shrink: { variant: "stale-reads", seeds: ["53"] } },
+  { app: "lock-service", variants: ["buggy", "fenced"], shrinks: [{ variant: "buggy", seeds: ["11", "453"] }] },
+  {
+    app: "raft-kv",
+    variants: ["correct", "stale-reads", "amnesia"],
+    shrinks: [{ variant: "stale-reads", seeds: ["53"] }, { variant: "amnesia", seeds: ["17"] }],
+  },
 ];
 
 const pkg = resolve(process.argv[2] ?? "web/static/pkg");
@@ -105,9 +109,9 @@ function mismatch(what, wasmValue, cliValue) {
 
 async function main() {
   const began = performance.now();
-  for (const { app, variants, shrink } of APPS) {
+  for (const { app, variants, shrinks } of APPS) {
     await compareRuns(app, variants);
-    if (shrink) await compareShrinks(app, shrink.variant, shrink.seeds);
+    for (const { variant, seeds } of shrinks) await compareShrinks(app, variant, seeds);
   }
 
   const took = ((performance.now() - began) / 1000).toFixed(1);

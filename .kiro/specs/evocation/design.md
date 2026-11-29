@@ -58,14 +58,26 @@ keeps shrinking effective.
 ## 7. Disk
 `durable` map plus an ordered `pending` op list. `fsync` applies pending. A crash
 discards pending, or applies a prefix in torn mode. `fsync` is synchronous.
+`wipe` (crate-private, used only by the `Amnesia` fault) erases both durable
+data and pending ops: the disk is replaced or its data directory deleted.
 **Known limitation:** the window of an in-flight asynchronous fsync is not modelled.
 `write_json`/`read_json` are helpers; serialized types must not contain HashMap.
 
 ## 8. Faults
 `Crash{node, down_for}`, `Pause{node, duration}`, `Partition{group, duration}`,
-`ClockSkew{node, jump_us, rate_ppm}`, `SetNet{config, duration}`. Each fault carries
-its own end, so removing one item removes the whole fault. Crashing a down node and
-pausing a paused or down node do nothing.
+`ClockSkew{node, jump_us, rate_ppm}`, `SetNet{config, duration}`,
+`Amnesia{node, down_for}`. Each fault carries its own end, so removing one item
+removes the whole fault. Crashing a down node, wiping a down node and pausing a
+paused or down node do nothing.
+
+`Amnesia` models a fault Raft assumes never happens: a node comes back with an
+empty disk under the same identity (a replaced disk, a wiped data directory).
+It crashes the node exactly as `Crash` does, then wipes its disk (section 7),
+then restarts it after `down_for`. Trace order: the crash's own events first
+(`Crash`, then `CrashLost` if writes were pending, then `Dropped` for held
+messages), then `DiskWiped{node}`. `with_random_faults` never generates
+`Amnesia`, so every generated scenario and trace hash is unchanged by it; an
+app must add it explicitly (section 17).
 
 ## 9. History
 Invoke time is when the client sends; return time is when the response reaches the
@@ -295,9 +307,10 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
 
 **Checks and deployment:**
 - `web/compare.mjs` (Node, no packages) loads the wasm build and runs the CLI on
-  seeds 0..200 plus 453 for both variants. It fails on any difference in outcome
-  or trace hash, and on any difference in the shrunk scenarios for seeds 11 and
-  453.
+  seeds 0..200 plus 453 for every variant of both apps. It fails on any
+  difference in outcome or trace hash, and on any difference in the shrunk
+  scenarios for lock-service `buggy` seeds 11 and 453, raft-kv `stale-reads`
+  seed 53 and raft-kv `amnesia` seed 17.
 - `check.sh` also builds `evocation-web` for `wasm32-unknown-unknown`.
 - GitHub Actions: on pull requests run `check.sh`, build the wasm and run
   `compare.mjs`; on push to `main` do the same and deploy `web/static/` to
@@ -323,8 +336,10 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
 - The scenario has random client ops over a few keys.
 
 **Parameters:**
-- Variants: `correct` (the default, every bug off) and `stale-reads` (the
-  `stale_reads` flag, below). Both get the same scenario for a seed.
+- Variants: `correct` (the default, every bug off), `stale-reads` (the
+  `stale_reads` flag, below) and `amnesia` (correct servers, broken
+  environment, below). `correct` and `stale-reads` get the same scenario for
+  a seed; `amnesia` gets that scenario plus 6 `Amnesia` faults.
 - Timing: election timeout 150-300 ms (drawn anew each time), heartbeat
   every 50 ms, at most 4 entries per AppendEntries (small on purpose, so a
   follower that is behind catches up over several rounds).
@@ -335,6 +350,9 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
   node. Ops are a third each `Get`, `Put` and `Cas`. A `Cas` expects one of the
   3 most recent values written to its key before it (in time order), or
   absence if there were none.
+- Random streams (domain `Scenario`, key `(i, k)`): fault `i` `(i, 0)`, op `i`
+  `(i, 1)`, the `Cas` look-back of op `i` `(i, 2)`, `Amnesia` fault `i`
+  `(i, 3)`. No two draws share a stream.
 - Limits: 1 to 16 nodes, `max_events` at most 200,000.
 
 **Deliberate bugs.** A `Bugs` struct of flags, all off in `correct`, each
@@ -355,6 +373,22 @@ four invariants cannot see it; only the linearizability check (section 18) can.
 On seeds 0..500 it fails 8 seeds, all as `linearizability`, the first on seed
 53, which shrinks from 12 faults and 100 ops to 2 faults (a network storm and a
 partition of n0) and 6 ops.
+
+**`amnesia`:** the correct servers, run on the normal scenario for the seed
+plus 6 `Amnesia` faults (section 8), each at a random time on a random node,
+down for 10 ms to 2 s. They come from their own streams, so the normal faults
+and the ops are the same as for `correct`. The servers do nothing special: a
+wiped server finds no record on disk and starts like a new one, with an empty
+log, term 0 and no vote. It can then vote again in a term it already voted in,
+and it no longer counts as a replica of entries it had stored, so an entry
+the leader counted as committed may survive on fewer than a majority. Correct
+servers are expected to break; the point is that the checks notice.
+Counts tried on seeds 0..500 (failing seeds, first failing seed): 1 (1, 435),
+2 (2, 435), 3 (3, 153), 4 (7, 19), 6 (14, 17), 8 (30, 17). With 6, 13 seeds
+fail `leader-completeness` and one (394) `state-machine-safety`; the first,
+seed 17, shrinks from 18 faults and 100 ops to 7 faults (4 of them `Amnesia`)
+and 6 ops, and still fails `leader-completeness`. Without its `Amnesia`
+faults the shrunk scenario passes.
 
 **Known limit:** clients do not retry or follow `hint`, so most ops are
 answered `NotLeader` (about 73% over seeds 0..10000), about 16% complete and

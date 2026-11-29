@@ -24,8 +24,8 @@ mod tests;
 
 use evocation_core::rng::{self, Domain};
 use evocation_core::{
-    AppSpec, ClientId, ClientOp, Event, Failure, NodeId, Outcome, RequestId, RunReport, Scenario,
-    Simulation, Time,
+    AppSpec, ClientId, ClientOp, Duration, Event, Failure, Fault, NodeId, Outcome, RequestId,
+    RunReport, Scenario, Simulation, Time, TimedFault,
 };
 pub use node::RaftNode;
 use serde::{Deserialize, Serialize};
@@ -191,18 +191,27 @@ const MAX_NODES: u32 = 16;
 const MAX_EVENTS: u64 = 200_000;
 
 /// `correct` first: it is the default.
-const VARIANTS: [&str; 2] = ["correct", STALE_READS];
+const VARIANTS: [&str; 3] = ["correct", STALE_READS, AMNESIA];
 const STALE_READS: &str = "stale-reads";
+/// Correct servers, plus faults that wipe a server's disk.
+const AMNESIA: &str = "amnesia";
+/// Amnesia faults added to the normal scenario in variant `amnesia`.
+const AMNESIA_FAULTS: u64 = 6;
 
 /// A scenario for `seed`: five servers, torn writes, 12 random faults and 100
 /// random client operations over ten seconds.
+///
+/// Every random draw has its own stream, keyed `(i, k)` in the scenario
+/// domain: fault `i` uses `(i, 0)`, op `i` uses `(i, 1)`, the `Cas` look-back
+/// of op `i` uses `(i, 2)` and Amnesia fault `i` (see [`with_amnesia`]) uses
+/// `(i, 3)`. So no stream is shared and adding one kind of item leaves the
+/// others unchanged.
 fn generate_scenario(seed: u64) -> Scenario<Request> {
     let mut scenario = Scenario::new(seed, NODES, DEADLINE);
     scenario.torn_writes = true;
     let mut scenario = scenario.with_random_faults(FAULTS);
 
     // First draw when, who, where, which key and what kind of operation.
-    // Key `(i, 1)`: fault `i` uses `(i, 0)`, so the streams never collide.
     let mut drafts: Vec<(u64, ClientOp<()>, String, u64)> = (0..OPS)
         .map(|i| {
             let mut r = rng::stream(seed, Domain::Scenario, i, 1);
@@ -255,10 +264,41 @@ fn generate_scenario(seed: u64) -> Scenario<Request> {
     scenario
 }
 
+/// Add `count` Amnesia faults to a scenario, each at a random time on a random
+/// node, down for 10 ms to 2 s (like the other faults). They come from their
+/// own streams (key `(i, 3)`), so the normal faults and the ops are exactly
+/// those of the plain scenario for the seed.
+fn with_amnesia(mut scenario: Scenario<Request>, count: u64) -> Scenario<Request> {
+    for i in 0..count {
+        let mut r = rng::stream(scenario.seed, Domain::Scenario, i, 3);
+        let at = Time(rng::between(&mut r, 0, scenario.deadline.0));
+        let node = NodeId(rng::between(&mut r, 0, scenario.nodes as u64 - 1) as u32);
+        let down_for = Duration(rng::between(&mut r, 10_000, 2_000_000));
+        scenario.faults.push(TimedFault {
+            at,
+            fault: Fault::Amnesia { node, down_for },
+        });
+    }
+    scenario.faults.sort_by_key(|f| f.at); // stable: at a tie the normal fault goes first
+    scenario
+}
+
+/// The scenario of a variant for a seed: the plain one, plus Amnesia faults
+/// for variant `amnesia`.
+fn scenario_of(variant: &str, seed: u64) -> Scenario<Request> {
+    let scenario = generate_scenario(seed);
+    if variant == AMNESIA {
+        with_amnesia(scenario, AMNESIA_FAULTS)
+    } else {
+        scenario
+    }
+}
+
 /// The bugs of a variant.
 fn bugs_of(variant: &str) -> Result<Bugs, String> {
     match variant {
-        "correct" => Ok(Bugs::default()),
+        // `amnesia` runs the correct servers: only the environment is broken.
+        "correct" | AMNESIA => Ok(Bugs::default()),
         STALE_READS => Ok(Bugs {
             stale_reads: true,
             ..Bugs::default()
@@ -270,10 +310,11 @@ fn bugs_of(variant: &str) -> Result<Bugs, String> {
     }
 }
 
-/// Both variants get the same scenario for a seed.
+/// `correct` and `stale-reads` get the same scenario for a seed; `amnesia`
+/// gets that scenario plus its Amnesia faults.
 fn generate(variant: &str, seed: u64) -> Result<String, String> {
     bugs_of(variant)?;
-    serde_json::to_string(&generate_scenario(seed)).map_err(|e| e.to_string())
+    serde_json::to_string(&scenario_of(variant, seed)).map_err(|e| e.to_string())
 }
 
 /// Build the cluster with its four invariants. Rejects scenarios it cannot
