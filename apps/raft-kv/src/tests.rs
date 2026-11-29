@@ -231,7 +231,7 @@ fn a_crashed_leader_is_replaced_and_catches_up_after_restart() {
 /// When fault `f` is over (a clock skew is permanent: over at once).
 fn fault_end(f: &TimedFault) -> Time {
     let length = match &f.fault {
-        Fault::Crash { down_for, .. } => *down_for,
+        Fault::Crash { down_for, .. } | Fault::Amnesia { down_for, .. } => *down_for,
         Fault::Pause { duration, .. }
         | Fault::Partition { duration, .. }
         | Fault::CutLink { duration, .. }

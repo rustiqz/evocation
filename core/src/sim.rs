@@ -579,6 +579,15 @@ impl<N: Node> Simulation<N> {
                     self.queue.push(self.now + down_for, Pending::Restart(node));
                 }
             }
+            Fault::Amnesia { node, down_for } if exists(node) => {
+                if self.slots[node.0 as usize].node.is_some() {
+                    // A normal crash first, then the disk goes too.
+                    self.crash(node);
+                    self.slots[node.0 as usize].disk.wipe();
+                    self.log(Event::DiskWiped { node });
+                    self.queue.push(self.now + down_for, Pending::Restart(node));
+                }
+            }
             Fault::Pause { node, duration } if exists(node) => {
                 let slot = &mut self.slots[node.0 as usize];
                 if slot.node.is_some() && !slot.paused {

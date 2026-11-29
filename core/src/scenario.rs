@@ -12,6 +12,12 @@ use serde::{Deserialize, Serialize};
 pub enum Fault {
     /// Kill a node, then restart it. Ignored if it is already down.
     Crash { node: NodeId, down_for: Duration },
+    /// Crash a node, erase its whole disk (durable data and pending writes),
+    /// then restart it after `down_for` under the same identity: a replaced
+    /// disk or a wiped data directory. Raft assumes this never happens, so
+    /// correct servers may break. Ignored if the node is already down.
+    /// `with_random_faults` never generates it.
+    Amnesia { node: NodeId, down_for: Duration },
     /// Freeze a node (think GC pause). Its events wait. Ignored if down or paused.
     Pause { node: NodeId, duration: Duration },
     /// Cut `group` off from all other nodes, in both directions.
@@ -84,6 +90,7 @@ impl<R> Scenario<R> {
     }
 
     /// Add `count` random faults derived from the seed, in time order.
+    /// Never `Amnesia`: a scenario must opt in to that fault explicitly.
     pub fn with_random_faults(mut self, count: u32) -> Self {
         assert!(self.nodes > 0, "a cluster needs at least one node");
         for i in 0..count {

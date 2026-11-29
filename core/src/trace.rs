@@ -73,6 +73,10 @@ pub enum Event {
         kept: usize,
         lost: usize,
     },
+    /// An `Amnesia` fault erased the node's whole disk. Logged after its crash.
+    DiskWiped {
+        node: NodeId,
+    },
     Restart {
         node: NodeId,
     },
