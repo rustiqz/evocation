@@ -1,0 +1,64 @@
+/* Plain styles for the playground. */
+:root {
+  --fg: #1d2327;
+  --muted: #5f6b73;
+  --line: #d7dde1;
+  --panel: #f6f8f9;
+  --accent: #2557a7;
+  --bad: #b3261e;
+  --bad-bg: #fde7e5;
+  --now: #fff4c2;
+  font-family: system-ui, sans-serif;
+  color: var(--fg);
+}
+
+body { max-width: 1200px; margin: 0 auto; padding: 1rem; line-height: 1.4; }
+h1 { margin-bottom: 0.25rem; }
+h2 { margin: 0 0 0.5rem; font-size: 1.1rem; }
+h3 { margin: 0.75rem 0 0.25rem; font-size: 0.95rem; }
+code, .events, .faults, .nodes { font-family: ui-monospace, monospace; font-size: 0.85rem; }
+
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  padding: 0.75rem 1rem; margin: 0.75rem 0; }
+.row { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
+.row > * { min-width: 0; max-width: 100%; }
+input, select { max-width: 100%; }
+/* minmax(0, 1fr): a column may shrink below its longest line, so long fault
+   and event lines wrap instead of widening the page. */
+.columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+@media (max-width: 800px) { .columns { grid-template-columns: minmax(0, 1fr); } }
+/* JSON payloads, fault lists and commands have long unbroken runs: let them
+   break anywhere rather than overflow. */
+.panel, .error, code { overflow-wrap: anywhere; }
+.muted { color: var(--muted); }
+/* Sticky at the top of the viewport, so an error is seen however far down
+   the page the user has scrolled. */
+.error { position: sticky; top: 0; z-index: 1; margin: 0.75rem 0; color: var(--bad);
+  background: var(--bad-bg); border: 1px solid var(--bad); padding: 0.5rem 1rem; border-radius: 6px; }
+.violation-text { color: var(--bad); font-weight: 600; }
+
+button { padding: 0.3rem 0.8rem; cursor: pointer; }
+button:disabled { cursor: default; }
+#slider { width: 100%; margin: 0.5rem 0; }
+
+.events { position: relative; list-style: none; margin: 0; padding: 0; max-height: 28rem; overflow-y: auto;
+  border: 1px solid var(--line); background: white; }
+.events li { padding: 0.1rem 0.4rem; border-bottom: 1px solid #eef1f3; cursor: pointer;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.events li.current { background: var(--now); }
+.events li.violation { background: var(--bad-bg); color: var(--bad); font-weight: 600; }
+.events li.current.violation { outline: 2px solid var(--bad); }
+.events .index, .events .time { color: var(--muted); margin-right: 0.5rem; }
+#messages { max-height: 14rem; }
+
+.faults { margin: 0; padding-left: 1.5rem; }
+
+.nodes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(14rem, 100%), 1fr)); gap: 0.5rem; }
+.node { background: white; border: 1px solid var(--line); border-radius: 4px; padding: 0.3rem 0.5rem; }
+.node .name { font-weight: 600; }
+.node.down { opacity: 0.55; border-style: dashed; }
+.node.changed { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.node .flag { color: var(--bad); margin-left: 0.5rem; }
+.node dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.5rem; margin: 0.2rem 0 0; }
+.node dt { color: var(--muted); }
+.node dd { margin: 0; }

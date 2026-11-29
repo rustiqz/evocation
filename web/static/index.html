@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Evocation playground</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Evocation playground</h1>
+    <p>
+      Deterministic simulation testing in your browser. A whole cluster runs in
+      one thread on virtual time, driven by one seed. Hunt for a seed that breaks
+      an invariant, shrink it to the few faults that matter, and step through
+      what happened. Same seed, same build: the same trace hash as the CLI.
+    </p>
+  </header>
+
+  <main>
+    <!-- First in <main> and sticky (see style.css): visible wherever the page is scrolled. -->
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <section id="setup" class="panel">
+      <h2>App</h2>
+      <div class="row">
+        <label>App <select id="app"></select></label>
+        <label>Variant <select id="variant"></select></label>
+      </div>
+      <p id="app-description" class="muted"></p>
+    </section>
+
+    <section id="hunt-panel" class="panel">
+      <h2>Hunt</h2>
+      <div class="row">
+        <label>From seed <input id="hunt-start" value="0" inputmode="numeric" size="12"></label>
+        <label>Seeds <input id="hunt-count" value="1000" inputmode="numeric" size="8"></label>
+        <button id="hunt">Hunt</button>
+        <button id="stop" disabled>Stop</button>
+      </div>
+      <p id="hunt-status" class="muted">Checks seeds in order and stops at the lowest failing one.</p>
+    </section>
+
+    <section id="seed-panel" class="panel">
+      <h2>Seed</h2>
+      <div class="row">
+        <label>Seed <input id="seed" value="453" inputmode="numeric" size="22"></label>
+        <button id="run">Run</button>
+        <button id="shrink">Shrink</button>
+      </div>
+      <p id="seed-status" class="muted"></p>
+    </section>
+
+    <section id="shrink-panel" class="panel" hidden>
+      <h2>Shrink result</h2>
+      <p id="shrink-summary"></p>
+      <div class="columns">
+        <div>
+          <h3 id="faults-before-title">Faults before</h3>
+          <ol id="faults-before" class="faults"></ol>
+        </div>
+        <div>
+          <h3 id="faults-after-title">Faults after</h3>
+          <ol id="faults-after" class="faults"></ol>
+        </div>
+      </div>
+      <div class="row">
+        <button id="replay-shrunk">Replay shrunk scenario in the timeline</button>
+        <a id="download-shrunk" download="min.json">Download min.json</a>
+      </div>
+      <p class="muted">Compare with the CLI: <code id="shrink-cli"></code></p>
+    </section>
+
+    <section id="run-panel" class="panel" hidden>
+      <h2>Run</h2>
+      <p id="run-title"></p>
+      <p id="run-outcome"></p>
+      <p>Trace hash <code id="run-hash"></code>, <span id="run-count"></span> entries.
+        CLI: <code id="run-cli"></code></p>
+
+      <div class="row controls">
+        <button id="first" title="First entry">|&lt;</button>
+        <button id="prev" title="Previous entry (left arrow)">&lt;</button>
+        <button id="next" title="Next entry (right arrow)">&gt;</button>
+        <button id="last" title="Last entry">&gt;|</button>
+        <button id="to-violation">Jump to violation</button>
+        <label>Entry <input id="jump" inputmode="numeric" size="7"></label>
+        <span id="position" class="muted"></span>
+      </div>
+      <input id="slider" type="range" min="0" value="0">
+
+      <div class="columns">
+        <div>
+          <h3>Timeline</h3>
+          <ol id="timeline" class="events"></ol>
+        </div>
+        <div>
+          <h3>Node state</h3>
+          <div id="nodes" class="nodes"></div>
+          <h3>Recent messages</h3>
+          <ol id="messages" class="events"></ol>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="muted">
+    Runs entirely in your browser (WebAssembly), no server.
+    <a href="https://github.com/rustiqz/evocation">Source on GitHub</a>.
+  </footer>
+</body>
+</html>
