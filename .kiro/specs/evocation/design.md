@@ -323,7 +323,8 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
 - The scenario has random client ops over a few keys.
 
 **Parameters:**
-- One variant, `correct`.
+- Variants: `correct` (the default, every bug off) and `stale-reads` (the
+  `stale_reads` flag, below). Both get the same scenario for a seed.
 - Timing: election timeout 150-300 ms (drawn anew each time), heartbeat
   every 50 ms, at most 4 entries per AppendEntries (small on purpose, so a
   follower that is behind catches up over several rounds).
@@ -336,13 +337,24 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
   absence if there were none.
 - Limits: 1 to 16 nodes, `max_events` at most 200,000.
 
-**Deliberate bugs (tests only).** A `Bugs` struct of flags, all off in the
-app, each breaking one rule so tests can show the checks are not vacuous:
+**Deliberate bugs.** A `Bugs` struct of flags, all off in `correct`, each
+breaking one rule so tests can show the checks are not vacuous:
 `vote_twice`, `skip_vote_log_check`, `skip_prev_check`, `apply_uncommitted`,
 `skip_fsync`, `forget_vote_on_restart`, `commit_unvouched` (a follower commits
 past the last index the leader vouched for), `accept_stale_appended` (a leader
-acts on replies from older terms) and `keep_vote_on_new_term` (a liveness bug,
-caught by a convergence test rather than an invariant).
+acts on replies from older terms), `keep_vote_on_new_term` (a liveness bug,
+caught by a convergence test rather than an invariant) and `stale_reads`.
+Only `stale_reads` is shipped, as variant `stale-reads`; the others are for
+tests only.
+
+**`stale_reads`:** a server that believes it is leader answers a `Get` at once
+from its own applied map, without appending it to the log. A leader that was
+deposed without hearing of it, or a new leader that has not yet applied its
+predecessor's last writes, returns an old value. The logs stay correct, so the
+four invariants cannot see it; only the linearizability check (section 18) can.
+On seeds 0..500 it fails 8 seeds, all as `linearizability`, the first on seed
+53, which shrinks from 12 faults and 100 ops to 2 faults (a network storm and a
+partition of n0) and 6 ops.
 
 **Known limit:** clients do not retry or follow `hint`, so most ops are
 answered `NotLeader` (about 73% over seeds 0..10000), about 16% complete and
@@ -376,8 +388,18 @@ ends and its failure is reported as invariant `linearizability`.
   does not use. All keys together use at most 2,000,000, and with `k` keys each
   gets at least 2,000,000 / `k`, so a key that needs no more is fully checked
   whatever the others do: a hostile key cannot hide a violation on another.
-  Correct servers on seeds 0..2000 use at most about 40,000 per run; a used-up
-  budget costs about 0.5 s.
+  Correct servers on seeds 0..2000 use at most 135 per run (39,533 before
+  pruning); a used-up budget costs about 0.5 s.
+- **Pruning.** Before a key is checked, its pending operations that cannot
+  change the verdict are dropped: every unanswered `Get`, and every unanswered
+  `Put` or `Cas` whose new value appears, on that key, in no answered `Get`
+  value, no `CasFailed` current value and no `Cas` expected value (answered or
+  not). Network storms leave many writes unanswered, and each one could double
+  the search. Sound because an unanswered operation may always be treated as
+  never having happened, and a value nobody observed must have been
+  overwritten before anyone could see it (the full argument is on `prune`). A
+  test checks that `lin::check` gives the same verdict before and after
+  pruning on 100,000 random histories of 1 to 8 operations.
 - An operation answered at the same time as another was invoked counts as
   concurrent with it (this can only accept more histories).
 - The check runs only when the run `Completed` (an invariant violation or
@@ -387,7 +409,8 @@ ends and its failure is reported as invariant `linearizability`.
 - `Unknown` is reported as invariant `linearizability-unknown`: not a pass, and
   a different name, so shrinking never trades a real violation for it.
 - Raft KV: `apply_uncommitted` fails the check with the four invariants off
-  (first on seed 10). No other deliberate bug does on seeds 0..500.
+  (first on seed 10). `stale_reads` fails only the check (section 17). No
+  other deliberate bug fails it on seeds 0..500.
 
 ## 19. Hunt farm (optional, R6.3)
 A script run on the droplet that executes `evocation hunt` over large seed ranges
