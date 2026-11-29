@@ -26,8 +26,9 @@ of distributed algorithms. Deadline: Dec 4, 2026, 2:00 PM PT (Kiroween, Skeleton
 - R1.5 Disk: `write/append/delete` are volatile until `fsync`; reads see pending writes.
   A crash loses pending ops, or keeps a seeded prefix in torn mode.
 - R1.6 Faults: crash/restart, pause/resume, partition/heal, clock skew, network change,
-  amnesia (restart with an empty disk under the same identity; never generated
-  at random, an app adds it explicitly).
+  amnesia (restart with an empty disk under the same identity), lying disk (for
+  a while `fsync` returns but saves nothing). Amnesia and lying disk are never
+  generated at random; an app adds them explicitly.
 - R1.7 All randomness derives from the seed.
 - R1.8 Determinism test: run a seed twice, assert identical traces.
 
