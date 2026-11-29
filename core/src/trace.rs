@@ -110,6 +110,19 @@ pub enum Event {
     Fsync {
         node: NodeId,
     },
+    /// An `fsync` on a lying disk: it returned, but `unsaved` ops stay pending.
+    FsyncLied {
+        node: NodeId,
+        unsaved: usize,
+    },
+    /// A `LyingDisk` window opened: from now on `fsync` saves nothing.
+    LyingDiskStart {
+        node: NodeId,
+    },
+    /// The window closed: `fsync` is honest again.
+    LyingDiskEnd {
+        node: NodeId,
+    },
     Note {
         node: NodeId,
         text: String,

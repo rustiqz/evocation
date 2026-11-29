@@ -149,6 +149,9 @@ function describeEvent(ev) {
     case "NetChanged": return `network now ${compact(ev.config)}`;
     case "DiskChange": return `${n} disk ${ev.op} ${ev.key} (${ev.len} bytes)`;
     case "Fsync": return `${n} fsync`;
+    case "FsyncLied": return `${n} fsync LIED: ${ev.unsaved} disk ops still unsaved`;
+    case "LyingDiskStart": return `${n} disk starts LYING (fsync saves nothing)`;
+    case "LyingDiskEnd": return `${n} disk is honest again`;
     case "Note": return `${n} note: ${ev.text}`;
     case "State": return `${n} state ${compact(ev.state)}`;
     case "Violation": return `VIOLATION of ${ev.invariant}: ${ev.message}`;

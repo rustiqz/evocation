@@ -18,6 +18,11 @@ pub enum Fault {
     /// correct servers may break. Ignored if the node is already down.
     /// `with_random_faults` never generates it.
     Amnesia { node: NodeId, down_for: Duration },
+    /// For `duration`, the node's disk lies: `fsync` returns as usual but saves
+    /// nothing, so the writes stay pending and a crash can lose them (the 2018
+    /// Postgres "fsyncgate"). The next honest `fsync` saves them. Ignored if
+    /// the node is down. `with_random_faults` never generates it.
+    LyingDisk { node: NodeId, duration: Duration },
     /// Freeze a node (think GC pause). Its events wait. Ignored if down or paused.
     Pause { node: NodeId, duration: Duration },
     /// Cut `group` off from all other nodes, in both directions.

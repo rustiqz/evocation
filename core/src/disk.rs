@@ -29,6 +29,10 @@ pub(crate) enum DiskLog {
         bytes: Vec<u8>,
     },
     Fsync,
+    /// An `fsync` that returned but saved nothing; `unsaved` ops stay pending.
+    FsyncLied {
+        unsaved: usize,
+    },
 }
 
 #[derive(Default, Debug)]
@@ -36,6 +40,8 @@ pub struct Disk {
     durable: BTreeMap<String, Vec<u8>>, // survives crashes
     pending: Vec<Op>,                   // lost on crash unless fsynced
     pub(crate) log: Vec<DiskLog>,
+    /// Open `LyingDisk` windows. While above zero, `fsync` saves nothing.
+    pub(crate) lying: u32,
 }
 
 fn apply(slot: &mut Option<Vec<u8>>, op: &Op) {
@@ -76,8 +82,14 @@ impl Disk {
         self.pending.push(Op::Delete(key.into()));
     }
 
-    /// Make every pending change durable.
+    /// Make every pending change durable, unless the disk is lying: then it
+    /// returns all the same, and the changes stay pending.
     pub fn fsync(&mut self) {
+        if self.lying > 0 {
+            let unsaved = self.pending.len();
+            self.log.push(DiskLog::FsyncLied { unsaved });
+            return;
+        }
         self.log.push(DiskLog::Fsync);
         let n = self.pending.len();
         self.commit(n);
@@ -177,6 +189,21 @@ mod tests {
         assert_eq!(d.read("b"), None);
         assert_eq!(d.read_durable("a"), None);
         assert_eq!(d.pending_len(), 0);
+    }
+
+    #[test]
+    fn a_lying_fsync_saves_nothing_until_an_honest_one() {
+        let mut d = Disk {
+            lying: 1,
+            ..Disk::default()
+        };
+        d.write("a", vec![1]);
+        d.fsync();
+        assert_eq!(d.read("a"), Some(vec![1])); // the process still sees it
+        assert_eq!(d.read_durable("a"), None);
+        d.lying = 0;
+        d.fsync();
+        assert_eq!(d.read_durable("a"), Some(&[1][..]));
     }
 
     #[test]
