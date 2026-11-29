@@ -225,6 +225,90 @@ fn a_crashed_leader_is_replaced_and_catches_up_after_restart() {
     assert!(checked >= 8, "only {checked} seeds had a leader at 2 s");
 }
 
+// ----- liveness -----
+
+/// When fault `f` is over (a clock skew is permanent: over at once).
+fn fault_end(f: &TimedFault) -> Time {
+    let length = match &f.fault {
+        Fault::Crash { down_for, .. } => *down_for,
+        Fault::Pause { duration, .. }
+        | Fault::Partition { duration, .. }
+        | Fault::CutLink { duration, .. }
+        | Fault::SetNet { duration, .. } => *duration,
+        Fault::ClockSkew { .. } => Duration(0),
+    };
+    f.at + length
+}
+
+/// The generated scenario, run until every fault has ended and the last
+/// operation was sent, plus four quiet seconds.
+fn settled(seed: u64) -> Scenario<Request> {
+    let mut scenario = generate_scenario(seed);
+    let busy_until = (scenario.faults.iter().map(fault_end))
+        .chain(scenario.ops.iter().map(|op| op.at))
+        .max()
+        .unwrap_or(Time(0));
+    scenario.deadline = busy_until + Duration::secs(4);
+    scenario
+}
+
+/// After the quiet period: all five servers are up, exactly one leads in the
+/// highest term, and all hold the same log, committed and applied in full.
+fn converged(sim: &Simulation<RaftNode>) -> Result<(), String> {
+    let nodes: Vec<&RaftNode> = (0..NODES)
+        .map(|i| sim.node(NodeId(i)).ok_or(format!("n{i} is down")))
+        .collect::<Result<_, _>>()?;
+    let top = nodes.iter().map(|n| n.term()).max().unwrap_or(0);
+    let leaders: Vec<_> = nodes.iter().filter(|n| n.is_leader()).collect();
+    match leaders[..] {
+        [leader] if leader.term() == top => {
+            for (i, n) in nodes.iter().enumerate() {
+                if n.log() != leader.log() {
+                    return Err(format!("n{i}'s log differs from the leader's"));
+                }
+                let len = n.log().len() as u64;
+                if n.commit() != len || n.applied() != len {
+                    return Err(format!(
+                        "n{i} committed {} and applied {} of {len}",
+                        n.commit(),
+                        n.applied()
+                    ));
+                }
+            }
+            Ok(())
+        }
+        _ => Err(format!("{} leaders, highest term {top}", leaders.len())),
+    }
+}
+
+#[test]
+fn after_the_faults_end_the_cluster_converges() {
+    for seed in 0..200 {
+        let (outcome, sim) = finished(CORRECT, settled(seed));
+        assert_eq!(outcome, Outcome::Completed, "seed {seed}");
+        assert_eq!(converged(&sim), Ok(()), "seed {seed}");
+    }
+}
+
+#[test]
+fn a_server_that_keeps_its_vote_in_a_new_term_stalls_elections() {
+    // Safe but not live: every invariant holds, yet the cluster can end up
+    // with nobody able to win. The convergence check catches it.
+    let bugs = Bugs {
+        keep_vote_on_new_term: true,
+        ..CORRECT
+    };
+    let stalled = (0..200)
+        .filter(|&seed| {
+            let (outcome, sim) = finished(bugs, settled(seed));
+            assert_eq!(outcome, Outcome::Completed, "seed {seed}");
+            converged(&sim).is_err()
+        })
+        .count();
+    assert!(stalled > 0);
+    println!("keep_vote_on_new_term: {stalled} of 200 seeds do not converge");
+}
+
 // ----- persistence -----
 
 /// Fails if any server sends a message or a reply while it has disk writes
