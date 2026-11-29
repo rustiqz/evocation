@@ -32,14 +32,15 @@ Requirements R3.1, design sections 11-12.
 
 ## M5: shrink and CLI (Nov 30) - branch `feat/m5-shrink-cli`
 Requirements R5.x, R6.1, design sections 11, 13 and 15.
-- [x] `shrink.rs`; add `shrink` to `AppSpec`
+- [x] `shrink.rs` (small-subset search, then ddmin); add `shrink` to `AppSpec`
 - [x] Property tests: result still fails the same invariant, is never larger,
       and shrinking is deterministic; a removal that changes the failing
       invariant is rejected
 - [x] `AppSpec.check`; `run` without a trace clone; `Trace::hash` streamed
       (same value as before)
 - [x] CLI: list, run, hunt (parallel), replay, shrink; integration tests
-- [x] Test: the pinned lock-service seed shrinks to exactly one fault, a pause
+- [x] Test: the pinned lock-service seed shrinks to exactly one fault, a pause; the
+      lowest failing seed (11) shrinks to exactly three faults
 
 ## M6: web playground (Dec 1) - branch `feat/m6-web`
 Requirements R6.2, design sections 14 and 16.
