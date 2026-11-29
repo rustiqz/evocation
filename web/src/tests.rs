@@ -35,15 +35,37 @@ fn generate(variant: &str, seed: u64) -> String {
 #[test]
 fn list_apps_matches_the_app_specs() {
     let listed = ok(list_apps());
-    let app = lock();
+    let expected: Vec<Value> = [lock(), raft_kv::app()]
+        .iter()
+        .map(|app| {
+            json!({
+                "name": app.name,
+                "description": app.description,
+                "variants": app.variants,
+            })
+        })
+        .collect();
+    assert_eq!(listed, Value::Array(expected));
+}
+
+#[test]
+fn raft_kv_runs_and_hunts_through_the_wrapper() {
+    let app = raft_kv::app();
+    let scenario = (app.generate)("correct", 7).unwrap();
+    let report = (app.run)("correct", &scenario).unwrap();
+    let reply = ok(run("raft-kv", "correct", "7"));
+    assert_eq!(reply["scenario"], scenario.as_str());
+    assert_eq!(reply["trace_hash"], hex(report.trace_hash));
+    assert_eq!(reply["outcome"], outcome_json(&report.outcome));
+    assert_eq!(reply["summary"]["ops"], 100);
     assert_eq!(
-        listed,
-        json!([{
-            "name": app.name,
-            "description": app.description,
-            "variants": app.variants,
-        }])
+        ok(hunt("raft-kv", "correct", "0", 5)),
+        json!({ "found": null, "next": "5" })
     );
+    let message = error(shrink("raft-kv", "correct", "7"));
+    assert!(message.contains("does not fail"), "{message}");
+    let message = error(run("raft-kv", "buggy", "7"));
+    assert!(message.contains("unknown variant"), "{message}");
 }
 
 #[test]

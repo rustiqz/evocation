@@ -1,8 +1,9 @@
 // Check that the browser build and the CLI agree, byte for byte.
 //
-// For both lock-service variants and seeds 0..200 (200 excluded) plus 453, the
-// wasm build and `evocation run` must report the same outcome and trace hash.
-// For seeds 11 and 453 (buggy), the shrunk scenarios must be identical.
+// For every variant of each app below and seeds 0..200 (200 excluded) plus
+// 453, the wasm build and `evocation run` must report the same outcome and
+// trace hash. For the listed shrink seeds, the shrunk scenarios must be
+// identical. (raft-kv has no failing seed to shrink.)
 // Exits 1 on any mismatch, 2 if something cannot run at all.
 //
 // Usage: node web/compare.mjs [path/to/pkg] [path/to/evocation]
@@ -18,10 +19,11 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
-const APP = "lock-service";
-const VARIANTS = ["buggy", "fenced"];
 const SEEDS = [...Array.from({ length: 200 }, (_, i) => String(i)), "453"];
-const SHRINK_SEEDS = ["11", "453"];
+const APPS = [
+  { app: "lock-service", variants: ["buggy", "fenced"], shrink: { variant: "buggy", seeds: ["11", "453"] } },
+  { app: "raft-kv", variants: ["correct"], shrink: null },
+];
 
 const pkg = resolve(process.argv[2] ?? "web/static/pkg");
 const cli = resolve(process.argv[3] ?? "target/release/evocation");
@@ -103,32 +105,9 @@ function mismatch(what, wasmValue, cliValue) {
 
 async function main() {
   const began = performance.now();
-  const jobs = VARIANTS.flatMap((variant) => SEEDS.map((seed) => ({ variant, seed })));
-  const counts = { completed: 0, violation: 0, event_limit: 0 };
-
-  await inParallel(jobs, async ({ variant, seed }) => {
-    const stdout = await evocation(["run", "--app", APP, "--variant", variant, "--seed", seed]);
-    const report = ok(wasm.run(APP, variant, seed));
-    const what = `${variant} seed ${seed}`;
-    counts[report.outcome.kind]++;
-    const outcome = describe(report.outcome);
-    const cliOutcome = line(stdout, "outcome: ");
-    if (outcome !== cliOutcome) mismatch(`outcome, ${what}`, outcome, cliOutcome);
-    const cliHash = line(stdout, "trace:   ").match(/hash ([0-9a-f]{16})$/)?.[1];
-    if (report.trace_hash !== cliHash) mismatch(`trace hash, ${what}`, report.trace_hash, cliHash);
-  });
-  console.log(`runs: ${jobs.length} (${VARIANTS.join(", ")} x seeds 0..200 + 453): ` +
-    `${counts.violation} violations, ${counts.completed} completed, ${counts.event_limit} event limits`);
-
-  for (const seed of SHRINK_SEEDS) {
-    const stdout = await evocation(["shrink", "--app", APP, "--variant", "buggy", "--seed", seed]);
-    const small = ok(wasm.shrink(APP, "buggy", seed));
-    const cliScenario = line(stdout, "scenario: ");
-    if (small.scenario !== cliScenario) {
-      mismatch(`shrunk scenario, buggy seed ${seed}`, small.scenario, cliScenario);
-    }
-    console.log(`shrink buggy seed ${seed}: faults ${small.before.faults.length} -> ` +
-      `${small.after.faults.length} (cli: ${line(stdout, "faults:   ")})`);
+  for (const { app, variants, shrink } of APPS) {
+    await compareRuns(app, variants);
+    if (shrink) await compareShrinks(app, shrink.variant, shrink.seeds);
   }
 
   const took = ((performance.now() - began) / 1000).toFixed(1);
@@ -137,6 +116,38 @@ async function main() {
     process.exit(1);
   }
   console.log(`OK: wasm and CLI agree on every outcome, trace hash and shrunk scenario (${took} s)`);
+}
+
+async function compareRuns(app, variants) {
+  const jobs = variants.flatMap((variant) => SEEDS.map((seed) => ({ variant, seed })));
+  const counts = { completed: 0, violation: 0, event_limit: 0 };
+
+  await inParallel(jobs, async ({ variant, seed }) => {
+    const stdout = await evocation(["run", "--app", app, "--variant", variant, "--seed", seed]);
+    const report = ok(wasm.run(app, variant, seed));
+    const what = `${app} ${variant} seed ${seed}`;
+    counts[report.outcome.kind]++;
+    const outcome = describe(report.outcome);
+    const cliOutcome = line(stdout, "outcome: ");
+    if (outcome !== cliOutcome) mismatch(`outcome, ${what}`, outcome, cliOutcome);
+    const cliHash = line(stdout, "trace:   ").match(/hash ([0-9a-f]{16})$/)?.[1];
+    if (report.trace_hash !== cliHash) mismatch(`trace hash, ${what}`, report.trace_hash, cliHash);
+  });
+  console.log(`${app} runs: ${jobs.length} (${variants.join(", ")} x seeds 0..200 + 453): ` +
+    `${counts.violation} violations, ${counts.completed} completed, ${counts.event_limit} event limits`);
+}
+
+async function compareShrinks(app, variant, seeds) {
+  for (const seed of seeds) {
+    const stdout = await evocation(["shrink", "--app", app, "--variant", variant, "--seed", seed]);
+    const small = ok(wasm.shrink(app, variant, seed));
+    const cliScenario = line(stdout, "scenario: ");
+    if (small.scenario !== cliScenario) {
+      mismatch(`shrunk scenario, ${app} ${variant} seed ${seed}`, small.scenario, cliScenario);
+    }
+    console.log(`${app} shrink ${variant} seed ${seed}: faults ${small.before.faults.length} -> ` +
+      `${small.after.faults.length} (cli: ${line(stdout, "faults:   ")})`);
+  }
 }
 
 main().catch((e) => {

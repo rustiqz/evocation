@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 evocation-core.workspace = true
 lock-service = { path = "../apps/lock-service" }
+raft-kv = { path = "../apps/raft-kv" }
 clap = { version = "4", features = ["derive"] }
 rayon = "1"
 serde_json.workspace = true

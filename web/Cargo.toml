@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 evocation-core.workspace = true
 lock-service = { path = "../apps/lock-service" }
+raft-kv = { path = "../apps/raft-kv" }
 serde_json.workspace = true
 # Exact version: wasm-pack installs the wasm-bindgen CLI of the same version,
 # so pinning here pins the build tool too.

@@ -168,7 +168,7 @@ macro_rules! say {
 
 /// Every app the CLI knows about.
 fn apps() -> Vec<AppSpec> {
-    vec![lock_service::app()]
+    vec![lock_service::app(), raft_kv::app()]
 }
 
 fn main() -> ExitCode {
