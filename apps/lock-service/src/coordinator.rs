@@ -3,6 +3,7 @@
 use crate::{LEASE_HOLD, LEASE_TTL, LockNode, Msg, Timer};
 use evocation_core::{Ctx, NodeId};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 /// Disk key for the coordinator's durable state.
 const STATE: &str = "state";
@@ -86,6 +87,15 @@ impl Coordinator {
         {
             self.free(ctx);
         }
+    }
+
+    /// The last token issued and who holds it (`null`: the lock is free).
+    pub fn describe(&self) -> Value {
+        json!({
+            "role": "coordinator",
+            "token": self.state.token,
+            "holder": self.state.holder,
+        })
     }
 
     fn free(&mut self, ctx: &mut Ctx<LockNode>) {

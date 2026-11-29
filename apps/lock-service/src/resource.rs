@@ -2,6 +2,7 @@
 
 use crate::{LockNode, Msg};
 use evocation_core::{Ctx, Disk, NodeId};
+use serde_json::{Value, json};
 
 /// Disk key holding every accepted token, 8 bytes each, in acceptance order.
 pub(crate) const ACCEPTED: &str = "accepted";
@@ -22,15 +23,34 @@ pub struct Resource {
     fenced: bool,
     /// Largest token accepted so far (rebuilt from disk after a crash).
     highest: u64,
+    /// The most recently accepted token, only for `describe`: a stale write
+    /// shows up as `last < highest`.
+    last: Option<u64>,
 }
 
 impl Resource {
     pub fn new(fenced: bool) -> Self {
-        Resource { fenced, highest: 0 }
+        Resource {
+            fenced,
+            highest: 0,
+            last: None,
+        }
     }
 
     pub fn on_restart(&mut self, ctx: &mut Ctx<LockNode>) {
-        self.highest = accepted_tokens(ctx.disk()).into_iter().max().unwrap_or(0);
+        let accepted = accepted_tokens(ctx.disk());
+        self.highest = accepted.iter().copied().max().unwrap_or(0);
+        self.last = accepted.last().copied();
+    }
+
+    /// The tokens a viewer cares about. The variant is left out on purpose,
+    /// so both variants log the same states until a write is rejected.
+    pub fn describe(&self) -> Value {
+        json!({
+            "role": "resource",
+            "highest": self.highest,
+            "last": self.last,
+        })
     }
 
     pub fn on_message(&mut self, ctx: &mut Ctx<LockNode>, from: NodeId, msg: Msg) {
@@ -56,6 +76,7 @@ impl Resource {
         ctx.disk().append(ACCEPTED, token.to_le_bytes().to_vec());
         ctx.disk().fsync();
         self.highest = self.highest.max(token);
+        self.last = Some(token);
         ctx.note(format!("{NOTE_ACCEPTED} {token}"));
         ctx.send(
             from,

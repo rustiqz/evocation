@@ -2,6 +2,7 @@
 
 use super::*;
 use evocation_core::{ClientId, ClientOp, Endpoint, Event, Fault, Outcome, TimedFault, Trace};
+use std::collections::{BTreeMap, BTreeSet};
 
 const SEEDS: std::ops::Range<u64> = 0..1000;
 const FENCED: Config = Config {
@@ -725,4 +726,119 @@ fn hostile_but_valid_scenarios_do_not_panic() {
     scenario.max_events = 20_000;
     let json = serde_json::to_string(&scenario).unwrap();
     assert!(run("buggy", &json).is_ok());
+}
+
+// ----- state events for viewers -----
+
+/// Seeds with crashes, restarts and both outcomes, for the state tests.
+fn state_seeds() -> impl Iterator<Item = u64> {
+    (0..100).chain([LOWEST_FAILING_SEED, PINNED_SEED])
+}
+
+/// Each node's state after the last trace entry, rebuilt the way a viewer
+/// does it: the latest `State` event, and nothing after a `Crash`.
+fn rebuilt_states(trace: &Trace, nodes: u32) -> Vec<Option<serde_json::Value>> {
+    let mut states = vec![None; nodes as usize];
+    for entry in &trace.entries {
+        match &entry.event {
+            Event::State { node, state } => states[node.0 as usize] = Some(state.clone()),
+            Event::Crash { node } => states[node.0 as usize] = None,
+            _ => {}
+        }
+    }
+    states
+}
+
+#[test]
+fn state_rebuilt_from_the_trace_matches_describe_at_the_end() {
+    let mut crashed_at_end = 0;
+    for variant in VARIANTS {
+        for seed in state_seeds() {
+            let scenario = generate_scenario(seed);
+            let nodes = scenario.nodes;
+            let mut sim = simulation(config(variant).unwrap(), scenario).unwrap();
+            sim.run();
+            let rebuilt = rebuilt_states(sim.trace(), nodes);
+            for id in (0..nodes).map(NodeId) {
+                let live = sim.node(id).map(Node::describe);
+                crashed_at_end += usize::from(live.is_none());
+                assert_eq!(rebuilt[id.0 as usize], live, "{variant} seed {seed} {id:?}");
+            }
+        }
+    }
+    // Not vacuous: some runs end with a node down.
+    assert!(crashed_at_end > 0);
+}
+
+#[test]
+fn state_is_logged_only_on_change_and_again_after_every_restart() {
+    let (mut restarts, mut states) = (0, 0);
+    for seed in state_seeds() {
+        let trace = report("buggy", seed).trace;
+        // Per node: the last state logged since its last crash, and whether
+        // it restarted and has not logged a state yet.
+        let mut last: BTreeMap<NodeId, serde_json::Value> = BTreeMap::new();
+        let mut awaiting: BTreeSet<NodeId> = BTreeSet::new();
+        let mut down: BTreeSet<NodeId> = BTreeSet::new();
+        for (i, entry) in trace.entries.iter().enumerate() {
+            let at = format!("seed {seed} entry {i}");
+            match &entry.event {
+                Event::State { node, state } => {
+                    states += 1;
+                    assert!(!down.contains(node), "{at}: state of a crashed node");
+                    assert_ne!(last.get(node), Some(state), "{at}: unchanged state logged");
+                    last.insert(*node, state.clone());
+                    awaiting.remove(node);
+                }
+                Event::Crash { node } => {
+                    last.remove(node);
+                    down.insert(*node);
+                }
+                Event::Restart { node } => {
+                    restarts += 1;
+                    down.remove(node);
+                    awaiting.insert(*node);
+                }
+                // The next handler on a restarted node must come after its state.
+                Event::TimerFired { node, .. }
+                | Event::Delivered {
+                    to: Endpoint::Node(node),
+                    ..
+                } => assert!(!awaiting.contains(node), "{at}: no state after restart"),
+                _ => {}
+            }
+        }
+        // Every node logged a state at start, so every node is known.
+        assert_eq!(last.len() + down.len(), 5, "seed {seed}");
+    }
+    assert!(restarts > 0 && states > 0);
+}
+
+#[test]
+fn describe_shows_each_role() {
+    let trace = report("buggy", PINNED_SEED).trace;
+    let first = |id: u32| {
+        trace.entries.iter().find_map(|e| match &e.event {
+            Event::State { node, state } if node.0 == id => Some(state.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        first(0),
+        Some(serde_json::json!({ "role": "coordinator", "token": 0, "holder": null }))
+    );
+    assert_eq!(
+        first(1),
+        Some(serde_json::json!({ "role": "resource", "highest": 0, "last": null }))
+    );
+    assert_eq!(
+        first(2),
+        Some(serde_json::json!({ "role": "locker", "phase": "idle", "next_req": 0 }))
+    );
+    // The stale write is visible in the resource's last state: last < highest.
+    let resource = rebuilt_states(&trace, 5)[1].clone().unwrap();
+    assert!(
+        resource["last"].as_u64() < resource["highest"].as_u64(),
+        "{resource}"
+    );
 }

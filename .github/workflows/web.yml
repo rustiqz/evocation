@@ -1,0 +1,83 @@
+# Check everything, build the playground and prove it matches the CLI.
+# Pull requests stop there; a push to main also deploys web/static to Pages.
+#
+# Versions are pinned: actions by commit SHA (tag in the comment), Rust, Node
+# and wasm-pack by exact version. wasm-pack fetches the wasm-bindgen CLI of
+# the version pinned in web/Cargo.toml.
+name: web
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: 1.98.0
+  NODE_VERSION: 26.13.1
+  WASM_PACK_VERSION: 0.15.1
+  WASM_PACK_SHA256: 410101009739b9d01c7d5affaaad6e9c9a24b4cba6791a4805db8e89b9bf7af2
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-pack
+        run: |
+          name="wasm-pack-v${WASM_PACK_VERSION}-x86_64-unknown-linux-musl"
+          curl -sSfLO "https://github.com/wasm-bindgen/wasm-pack/releases/download/v${WASM_PACK_VERSION}/${name}.tar.gz"
+          echo "${WASM_PACK_SHA256}  ${name}.tar.gz" | sha256sum --check
+          tar xzf "${name}.tar.gz"
+          install -D "${name}/wasm-pack" "$HOME/.local/bin/wasm-pack"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Format, lint, test, wasm32 build
+        run: ./check.sh
+
+      - name: Build the CLI
+        run: cargo build --release -p evocation-cli
+
+      - name: Build the playground
+        run: wasm-pack build web --target web --release --out-dir static/pkg --no-typescript
+
+      - name: Compare the wasm build with the CLI
+        run: node web/compare.mjs web/static/pkg target/release/evocation
+
+      - name: Upload the site
+        if: github.event_name == 'push'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: web/static
+
+  deploy:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    # One deployment at a time; never cancel one halfway.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

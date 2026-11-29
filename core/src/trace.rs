@@ -110,6 +110,12 @@ pub enum Event {
         node: NodeId,
         text: String,
     },
+    /// A node's `describe()` after a handler, logged only when it changed (and
+    /// again after a restart). Viewers rebuild node state from these alone.
+    State {
+        node: NodeId,
+        state: Value,
+    },
     /// An invariant failed. Always the last entry of a trace.
     Violation {
         invariant: String,

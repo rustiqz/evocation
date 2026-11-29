@@ -156,6 +156,14 @@ impl Node for LockNode {
             LockNode::Locker(n) => n.on_timer(ctx, timer),
         }
     }
+    /// What the playground's state panel shows. Each role names itself.
+    fn describe(&self) -> serde_json::Value {
+        match self {
+            LockNode::Coordinator(n) => n.describe(),
+            LockNode::Resource(n) => n.describe(),
+            LockNode::Locker(n) => n.describe(),
+        }
+    }
 }
 
 // ----- the AppSpec front door -----

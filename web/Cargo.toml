@@ -5,5 +5,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# `cdylib` is the .wasm for the browser; `rlib` lets native tests call the API.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 evocation-core.workspace = true
+lock-service = { path = "../apps/lock-service" }
+serde_json.workspace = true
+# Exact version: wasm-pack installs the wasm-bindgen CLI of the same version,
+# so pinning here pins the build tool too.
+wasm-bindgen = "=0.2.130"

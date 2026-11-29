@@ -213,6 +213,17 @@ Deterministic, and the result is never larger than the input.
 After a handler runs, if `describe()` is not null and differs from the node's
 last value, append `Event::State { node, state }`. Viewers rebuild any node's
 state at any step from the trace alone.
+- A crash clears the node's remembered state, so the first non-null state after
+  a restart is logged again, even if it equals the state before the crash.
+- Viewers treat a crashed node as having no state, from its `Crash` event until
+  its next `State` event.
+- `describe()` is only for viewers: it must not change behaviour. State events
+  change trace hashes, not outcomes.
+- Lock service: every role describes itself (`role` plus its fields: the
+  coordinator's token and holder, the resource's highest and last accepted
+  token, a locker's phase with its request, token and lease end). The variant is
+  not part of the state, so both variants log the same states until the fenced
+  resource first rejects a write.
 
 ## 15. CLI (M5/M6)
 Dependencies: `clap` (derive), `rayon`, `serde_json`. The only crate with files
@@ -238,16 +249,62 @@ not fail). Bad input never panics.
   other stdout write error exits 2.
 
 ## 16. Web playground (M6)
-- `web/` is a `cdylib` using `wasm-bindgen`, exposing `list_apps`, `hunt(app,
-  variant, start, count)`, `run`, `shrink`; all values cross as JSON strings.
-  Seeds cross as strings (JavaScript numbers cannot hold every u64).
-- `web/static/`: plain HTML, CSS and JS modules, no framework. Hunt runs in small
-  chunks (or a Web Worker) so the page stays responsive.
-- UI: app and variant picker, Hunt, seed box, Shrink, event timeline with
-  step/jump controls, per-node state panel, message list, violation highlighted,
-  trace hash shown (to compare with the CLI).
-- GitHub Actions builds the WASM and deploys to GitHub Pages on push to `main`.
+**Dependencies** of `web/`: `wasm-bindgen` (exact version, so wasm-pack fetches
+a matching `wasm-bindgen-cli`), `serde`, `serde_json`, `evocation-core` and the
+apps. Built with `wasm-pack build --target web`.
+
+**Wrapper** (`web/src/lib.rs`, a `cdylib` + `rlib`): plain Rust functions that
+return `Result<String, String>`, tested natively, and thin `#[wasm_bindgen]`
+exports over them. Every export returns one JSON string, `{"ok": ...}` or
+`{"error": "..."}`. Errors are returned, never thrown, and bad input never
+panics.
+- `list_apps()`: name, description and variants of each app.
+- `hunt(app, variant, start, count)`: checks seeds `start..start+count` in
+  order and reports the **lowest** failing seed (violation or `EventLimit`) with
+  its outcome and scenario, as the CLI does, or `null`. A seed that errors ends
+  the hunt with that error. `count` is 1 to 10,000 per call.
+- `run(app, variant, source)` and `shrink(app, variant, source)`: `source` is a
+  seed (decimal digits) or a scenario (JSON object). `run` returns the outcome,
+  the trace hash, the trace entries and the scenario. `shrink` returns the
+  shrunk scenario and the faults and deadline before and after.
+
+**Crossing into JavaScript:**
+- Seeds cross as decimal strings, hashes as 16-digit hex strings (as the CLI
+  prints them). JavaScript numbers cannot hold every u64.
+- Scenario JSON is an opaque string in JavaScript: it is passed back to the
+  wrapper exactly as received, never parsed and re-serialized (that would round
+  u64 seeds). For display the wrapper sends the faults separately.
+- In trace entries and fault lists, integers above 2^53 - 1 (for example disk
+  digests) are sent as strings, so nothing shown is rounded.
+
+**Static site** (`web/static/`): plain HTML, CSS and JS modules, no framework,
+no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
+- Hunt and shrink run in a Web Worker so the page stays responsive. The worker
+  hunts in chunks and reports progress; Stop terminates it and starts a fresh
+  one.
+- UI: app and variant picker; Hunt (start seed and count); seed box with Run and
+  Shrink; event timeline with step and jump controls (start, previous, next,
+  end, jump to violation, slider); per-node state panel rebuilt from `State`
+  events up to the selected entry (a crashed node shows as down); message list;
+  violation highlighted; trace hash shown (to compare with the CLI).
+- After Shrink, the faults before and after are shown, and the shrunk scenario
+  can be replayed in the timeline.
+- All text from the wrapper is rendered with `textContent`, never `innerHTML`.
+- Asset paths are relative, so the site works under `/evocation/` on Pages.
 - The playground never depends on a server.
+
+**Checks and deployment:**
+- `web/compare.mjs` (Node, no packages) loads the wasm build and runs the CLI on
+  seeds 0..200 plus 453 for both variants. It fails on any difference in outcome
+  or trace hash, and on any difference in the shrunk scenarios for seeds 11 and
+  453.
+- `check.sh` also builds `evocation-web` for `wasm32-unknown-unknown`.
+- GitHub Actions: on pull requests run `check.sh`, build the wasm and run
+  `compare.mjs`; on push to `main` do the same and deploy `web/static/` to
+  GitHub Pages (source: "GitHub Actions"). Tool and action versions are pinned
+  (actions by commit SHA).
+- Serve locally with any static file server from `web/static/`, for example
+  `python3 -m http.server -d web/static`.
 
 ## 17. Raft KV (M4)
 - 5 nodes. `Msg`: RequestVote and AppendEntries with their replies. `Timer`:

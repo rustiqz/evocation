@@ -2,6 +2,7 @@
 
 use crate::{COORDINATOR, LEASE_MARGIN, LockNode, Msg, RESOURCE, Timer};
 use evocation_core::{Ctx, Duration, Time};
+use serde_json::{Value, json};
 
 /// Disk key for the next request number.
 const NEXT_REQ: &str = "next_req";
@@ -138,6 +139,35 @@ impl Locker {
             }
             _ => {}
         }
+    }
+
+    /// The locker's phase and what it is waiting on. Times are on its own
+    /// clock, in microseconds.
+    pub fn describe(&self) -> Value {
+        let mut state = json!({ "role": "locker", "next_req": self.next_req });
+        let phase = match self.state {
+            State::Idle => "idle",
+            State::Waiting { req, sent_at } => {
+                state["req"] = json!(req);
+                state["sent_at"] = json!(sent_at);
+                "waiting"
+            }
+            State::Holding { token, valid_until } => {
+                state["token"] = json!(token);
+                state["valid_until"] = json!(valid_until);
+                "holding"
+            }
+            State::Working { token } => {
+                state["token"] = json!(token);
+                "working"
+            }
+            State::Writing { token } => {
+                state["token"] = json!(token);
+                "writing"
+            }
+        };
+        state["phase"] = json!(phase);
+        state
     }
 
     fn acquire(&mut self, ctx: &mut Ctx<LockNode>) {
