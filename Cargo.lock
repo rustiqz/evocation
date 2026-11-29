@@ -257,6 +257,7 @@ dependencies = [
  "clap",
  "evocation-core",
  "lock-service",
+ "raft-kv",
  "rayon",
  "serde_json",
 ]
@@ -277,6 +278,7 @@ version = "0.1.0"
 dependencies = [
  "evocation-core",
  "lock-service",
+ "raft-kv",
  "serde_json",
  "wasm-bindgen",
 ]
@@ -460,6 +462,8 @@ name = "raft-kv"
 version = "0.1.0"
 dependencies = [
  "evocation-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

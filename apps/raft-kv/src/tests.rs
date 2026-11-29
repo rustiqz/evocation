@@ -1,0 +1,793 @@
+//! Tests for Raft KV. Many read the trace, because it records exactly what
+//! each server did and when.
+
+use super::*;
+use crate::invariants::{ELECTION_SAFETY, LEADER_COMPLETENESS, LOG_MATCHING, STATE_MACHINE_SAFETY};
+use evocation_core::{Duration, Endpoint, Event, Fault, Invariant, Node, TimedFault, Trace, World};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+const CORRECT: Bugs = Bugs {
+    vote_twice: false,
+    skip_vote_log_check: false,
+    skip_prev_check: false,
+    apply_uncommitted: false,
+    skip_fsync: false,
+    forget_vote_on_restart: false,
+    commit_unvouched: false,
+    accept_stale_appended: false,
+    keep_vote_on_new_term: false,
+};
+
+/// Run the generated scenario for `seed` with these bugs, keeping the trace.
+fn report(bugs: Bugs, seed: u64) -> RunReport {
+    run_with(bugs, generate_scenario(seed)).unwrap()
+}
+
+/// A scenario with no faults and the generated client operations, plus one
+/// quiet second after the last operation so every command can settle.
+fn calm(seed: u64) -> Scenario<Request> {
+    let mut scenario = generate_scenario(seed);
+    scenario.faults.clear();
+    scenario.deadline = Time(DEADLINE.0 + 1_000_000);
+    scenario
+}
+
+/// The invariant a run violated, if any.
+fn violated(outcome: &Outcome) -> Option<&str> {
+    match outcome {
+        Outcome::Violation { invariant, .. } => Some(invariant),
+        _ => None,
+    }
+}
+
+/// Run `scenario` to the end and hand back the simulation, for inspection.
+fn finished(bugs: Bugs, scenario: Scenario<Request>) -> (Outcome, Simulation<RaftNode>) {
+    let mut sim = simulation(bugs, scenario).unwrap();
+    let outcome = sim.run();
+    (outcome, sim)
+}
+
+/// Facts about one run, read from its trace.
+#[derive(Default, Debug)]
+struct Stats {
+    /// Distinct (term, leader) pairs seen in `State` events.
+    leaders: BTreeSet<(u64, u32)>,
+    /// Crashes of a server whose last logged role was leader.
+    leader_crashes: usize,
+    /// Operations answered with a result (not `NotLeader`).
+    completed: usize,
+    not_leader: usize,
+    /// Answered `Cas` operations: matched, and not.
+    cas_ok: usize,
+    cas_failed: usize,
+}
+
+fn stats(trace: &Trace) -> Stats {
+    let mut s = Stats::default();
+    let mut role: BTreeMap<NodeId, String> = BTreeMap::new();
+    let mut cas: BTreeSet<RequestId> = BTreeSet::new();
+    for entry in &trace.entries {
+        match &entry.event {
+            Event::Invoke { id, request, .. } if request.get("Cas").is_some() => {
+                cas.insert(*id);
+            }
+            Event::State { node, state } => {
+                let r = state["role"].as_str().unwrap().to_string();
+                if r == "leader" {
+                    s.leaders.insert((state["term"].as_u64().unwrap(), node.0));
+                }
+                role.insert(*node, r);
+            }
+            Event::Crash { node } => {
+                if role.remove(node).as_deref() == Some("leader") {
+                    s.leader_crashes += 1;
+                }
+            }
+            Event::Return { id, response } => {
+                if response.get("NotLeader").is_some() {
+                    s.not_leader += 1;
+                } else {
+                    s.completed += 1;
+                    if cas.contains(id) {
+                        s.cas_ok += usize::from(response == "Ok");
+                        s.cas_failed += usize::from(response.get("CasFailed").is_some());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    s
+}
+
+/// The leader logged most recently before time `at`, from `State` events.
+fn leader_before(trace: &Trace, at: Time) -> Option<NodeId> {
+    let mut leader = None;
+    for e in trace.entries.iter().take_while(|e| e.time < at) {
+        match &e.event {
+            Event::State { node, state } if state["role"] == "leader" => leader = Some(*node),
+            Event::State { node, .. } | Event::Crash { node } if leader == Some(*node) => {
+                leader = None;
+            }
+            _ => {}
+        }
+    }
+    leader
+}
+
+// ----- election and replication -----
+
+#[test]
+fn without_faults_one_leader_is_elected_and_keeps_its_term() {
+    for seed in 0..20 {
+        let (outcome, sim) = finished(CORRECT, calm(seed));
+        assert_eq!(outcome, Outcome::Completed, "seed {seed}");
+        let s = stats(sim.trace());
+        assert_eq!(s.leaders.len(), 1, "seed {seed}: {:?}", s.leaders);
+        // Elected well within the first second.
+        let first = sim
+            .trace()
+            .entries
+            .iter()
+            .find(|e| matches!(&e.event, Event::State { state, .. } if state["role"] == "leader"))
+            .unwrap();
+        assert!(
+            first.time < Time(1_000_000),
+            "seed {seed}: {:?}",
+            first.time
+        );
+    }
+}
+
+#[test]
+fn without_faults_every_server_ends_with_the_same_log_and_map() {
+    for seed in 0..20 {
+        let (_, sim) = finished(CORRECT, calm(seed));
+        let nodes: Vec<&RaftNode> = (0..NODES).map(|i| sim.node(NodeId(i)).unwrap()).collect();
+        let leader = nodes.iter().find(|n| n.is_leader()).unwrap();
+        // Something was replicated: the no-op plus the leader's client commands.
+        assert!(leader.log().len() > 1, "seed {seed}");
+        for n in &nodes {
+            assert_eq!(n.log(), leader.log(), "seed {seed}");
+            assert_eq!(n.kv(), leader.kv(), "seed {seed}");
+            assert_eq!(n.applied(), leader.log().len() as u64, "seed {seed}");
+        }
+        // Every command sent to the leader was answered with a result; every
+        // other one with NotLeader (no faults, so nothing stays pending).
+        let s = stats(sim.trace());
+        assert_eq!(s.completed + s.not_leader, OPS as usize, "seed {seed}");
+        assert!(s.completed > 0, "seed {seed}");
+    }
+}
+
+#[test]
+fn results_match_a_sequential_map_applied_in_log_order() {
+    // Replay the leader's log against a plain map: every answer a client got
+    // must be what that map says at that point in the log.
+    for seed in 0..20 {
+        let (_, sim) = finished(CORRECT, calm(seed));
+        let leader = (0..NODES)
+            .map(|i| sim.node(NodeId(i)).unwrap())
+            .find(|n| n.is_leader())
+            .unwrap();
+        let mut map = BTreeMap::new();
+        let expected: BTreeMap<u64, Response> = leader
+            .log()
+            .iter()
+            .filter_map(|e| match &e.command {
+                Command::Client { id, request } => Some((id.op, node::execute(&mut map, request))),
+                Command::Noop => None,
+            })
+            .collect();
+        for op in sim.history() {
+            match &op.returned {
+                Some((_, Response::NotLeader { .. })) | None => {}
+                Some((_, response)) => assert_eq!(Some(response), expected.get(&op.id.op)),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_crashed_leader_is_replaced_and_catches_up_after_restart() {
+    let mut checked = 0;
+    for seed in 0..10 {
+        // Who leads at 2 s without faults? Up to then the faulty run is the same.
+        let quiet = run_with(CORRECT, calm(seed)).unwrap();
+        let Some(old) = leader_before(&quiet.trace, Time(2_000_000)) else {
+            continue;
+        };
+        let mut scenario = calm(seed);
+        scenario.torn_writes = true;
+        scenario.faults.push(TimedFault {
+            at: Time(2_000_000),
+            fault: Fault::Crash {
+                node: old,
+                down_for: Duration::secs(1),
+            },
+        });
+        let (outcome, sim) = finished(CORRECT, scenario);
+        assert_eq!(outcome, Outcome::Completed, "seed {seed}");
+        let s = stats(sim.trace());
+        assert_eq!(s.leader_crashes, 1, "seed {seed}");
+        // Someone else took over, in a later term.
+        let new = leader_before(sim.trace(), Time(3_000_000)).expect("a new leader");
+        assert_ne!(new, old, "seed {seed}");
+        // By the end the old leader has caught up: same log as the leader.
+        let leader = (0..NODES)
+            .map(|i| sim.node(NodeId(i)).unwrap())
+            .find(|n| n.is_leader())
+            .unwrap();
+        assert_eq!(sim.node(old).unwrap().log(), leader.log(), "seed {seed}");
+        checked += 1;
+    }
+    assert!(checked >= 8, "only {checked} seeds had a leader at 2 s");
+}
+
+// ----- liveness -----
+
+/// When fault `f` is over (a clock skew is permanent: over at once).
+fn fault_end(f: &TimedFault) -> Time {
+    let length = match &f.fault {
+        Fault::Crash { down_for, .. } => *down_for,
+        Fault::Pause { duration, .. }
+        | Fault::Partition { duration, .. }
+        | Fault::CutLink { duration, .. }
+        | Fault::SetNet { duration, .. } => *duration,
+        Fault::ClockSkew { .. } => Duration(0),
+    };
+    f.at + length
+}
+
+/// The generated scenario, run until every fault has ended and the last
+/// operation was sent, plus four quiet seconds.
+fn settled(seed: u64) -> Scenario<Request> {
+    let mut scenario = generate_scenario(seed);
+    let busy_until = (scenario.faults.iter().map(fault_end))
+        .chain(scenario.ops.iter().map(|op| op.at))
+        .max()
+        .unwrap_or(Time(0));
+    scenario.deadline = busy_until + Duration::secs(4);
+    scenario
+}
+
+/// After the quiet period: all five servers are up, exactly one leads in the
+/// highest term, and all hold the same log, committed and applied in full.
+fn converged(sim: &Simulation<RaftNode>) -> Result<(), String> {
+    let nodes: Vec<&RaftNode> = (0..NODES)
+        .map(|i| sim.node(NodeId(i)).ok_or(format!("n{i} is down")))
+        .collect::<Result<_, _>>()?;
+    let top = nodes.iter().map(|n| n.term()).max().unwrap_or(0);
+    let leaders: Vec<_> = nodes.iter().filter(|n| n.is_leader()).collect();
+    match leaders[..] {
+        [leader] if leader.term() == top => {
+            for (i, n) in nodes.iter().enumerate() {
+                if n.log() != leader.log() {
+                    return Err(format!("n{i}'s log differs from the leader's"));
+                }
+                let len = n.log().len() as u64;
+                if n.commit() != len || n.applied() != len {
+                    return Err(format!(
+                        "n{i} committed {} and applied {} of {len}",
+                        n.commit(),
+                        n.applied()
+                    ));
+                }
+            }
+            Ok(())
+        }
+        _ => Err(format!("{} leaders, highest term {top}", leaders.len())),
+    }
+}
+
+#[test]
+fn after_the_faults_end_the_cluster_converges() {
+    for seed in 0..200 {
+        let (outcome, sim) = finished(CORRECT, settled(seed));
+        assert_eq!(outcome, Outcome::Completed, "seed {seed}");
+        assert_eq!(converged(&sim), Ok(()), "seed {seed}");
+    }
+}
+
+#[test]
+fn a_server_that_keeps_its_vote_in_a_new_term_stalls_elections() {
+    // Safe but not live: every invariant holds, yet the cluster can end up
+    // with nobody able to win. The convergence check catches it.
+    let bugs = Bugs {
+        keep_vote_on_new_term: true,
+        ..CORRECT
+    };
+    let stalled = (0..200)
+        .filter(|&seed| {
+            let (outcome, sim) = finished(bugs, settled(seed));
+            assert_eq!(outcome, Outcome::Completed, "seed {seed}");
+            converged(&sim).is_err()
+        })
+        .count();
+    assert!(stalled > 0);
+    println!("keep_vote_on_new_term: {stalled} of 200 seeds do not converge");
+}
+
+// ----- persistence -----
+
+/// Fails if any server sends a message or a reply while it has disk writes
+/// that are not yet fsynced. Term, vote and log are the only things on disk,
+/// so this means: nothing leaves before the state it depends on is durable.
+fn sends_only_durable_state(trace: &Trace) -> Result<(), String> {
+    let mut unsynced: BTreeSet<NodeId> = BTreeSet::new();
+    for (i, e) in trace.entries.iter().enumerate() {
+        match &e.event {
+            Event::DiskChange { node, .. } => {
+                unsynced.insert(*node);
+            }
+            Event::Fsync { node } | Event::Crash { node } => {
+                unsynced.remove(node);
+            }
+            Event::Sent {
+                from: Endpoint::Node(node),
+                ..
+            } if unsynced.contains(node) => {
+                return Err(format!("entry {i}: {node:?} sent with unsynced writes"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn term_vote_and_log_are_fsynced_before_anything_is_sent() {
+    for seed in 0..100 {
+        let trace = report(CORRECT, seed).trace;
+        assert_eq!(sends_only_durable_state(&trace), Ok(()), "seed {seed}");
+    }
+    // Not vacuous: a server that skips the fsync is caught at once.
+    let broken = Bugs {
+        skip_fsync: true,
+        ..CORRECT
+    };
+    assert!(sends_only_durable_state(&report(broken, 0).trace).is_err());
+}
+
+/// A test-only invariant: after a restart, a server holds exactly the term,
+/// vote and log it had when it crashed. (It fsyncs at the end of every
+/// handler, so even torn writes cannot lose anything.)
+#[derive(Default)]
+struct RecoversDurableState {
+    /// Each server's last durable state while it was up.
+    before: BTreeMap<NodeId, (u64, Option<NodeId>, Vec<Entry>)>,
+    down: BTreeSet<NodeId>,
+    restarts: usize,
+}
+
+impl Invariant<RaftNode> for RecoversDurableState {
+    fn name(&self) -> &str {
+        "recovers-durable-state"
+    }
+    fn check(&mut self, world: &World<RaftNode>) -> Result<(), String> {
+        for id in world.nodes() {
+            let Some(node) = world.node(id) else {
+                self.down.insert(id);
+                continue;
+            };
+            let now = (node.term(), node.voted_for(), node.log().to_vec());
+            if self.down.remove(&id) {
+                self.restarts += 1;
+                let before = self.before.get(&id).cloned().unwrap_or_default();
+                if before != now {
+                    return Err(format!("{id:?} restarted with {now:?}, had {before:?}"));
+                }
+            }
+            self.before.insert(id, now);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_restarted_server_recovers_term_vote_and_log_even_with_torn_writes() {
+    let mut restarts = 0;
+    for seed in 0..60 {
+        let scenario = generate_scenario(seed);
+        assert!(scenario.torn_writes);
+        let mut sim = simulation(CORRECT, scenario).unwrap();
+        sim.add_invariant(RecoversDurableState::default());
+        let outcome = sim.run();
+        assert_eq!(outcome, Outcome::Completed, "seed {seed}");
+        restarts += stats(sim.trace()).leader_crashes;
+    }
+    assert!(restarts > 0, "no leader crashed in these seeds");
+}
+
+#[test]
+fn skipping_the_fsync_breaks_recovery_under_crashes() {
+    // The same check catches a server that never fsyncs: after a crash it
+    // comes back with less than it had.
+    let broken = Bugs {
+        skip_fsync: true,
+        ..CORRECT
+    };
+    let caught = (0..60).any(|seed| {
+        let mut sim = simulation(broken, generate_scenario(seed)).unwrap();
+        sim.add_invariant(RecoversDurableState::default());
+        violated(&sim.run()) == Some("recovers-durable-state")
+    });
+    assert!(caught);
+}
+
+// ----- NotLeader -----
+
+/// A test-only invariant: a command answered `NotLeader` is in no server's
+/// log, now or at any point during the run.
+struct NotLeaderMeansNotAppended;
+
+impl Invariant<RaftNode> for NotLeaderMeansNotAppended {
+    fn name(&self) -> &str {
+        "not-leader-means-not-appended"
+    }
+    fn check(&mut self, world: &World<RaftNode>) -> Result<(), String> {
+        let refused: BTreeSet<RequestId> = world
+            .history()
+            .filter(|op| matches!(op.returned, Some((_, Response::NotLeader { .. }))))
+            .map(|op| op.id)
+            .collect();
+        for id in world.nodes() {
+            let Some(node) = world.node(id) else { continue };
+            for entry in node.log() {
+                if let Command::Client { id: op, .. } = &entry.command
+                    && refused.contains(op)
+                {
+                    return Err(format!("{op:?} was answered NotLeader but {id:?} has it"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn not_leader_is_only_sent_for_commands_that_were_not_appended() {
+    let mut refused = 0;
+    for seed in 0..100 {
+        let mut sim = simulation(CORRECT, generate_scenario(seed)).unwrap();
+        sim.add_invariant(NotLeaderMeansNotAppended);
+        assert_eq!(sim.run(), Outcome::Completed, "seed {seed}");
+        refused += stats(sim.trace()).not_leader;
+    }
+    assert!(refused > 0);
+}
+
+// ----- the invariants fire on broken servers -----
+
+/// The first seed in 0..200 whose run violates `invariant` with these bugs.
+fn first_violation(bugs: Bugs, invariant: &str) -> Option<u64> {
+    let seed = (0..200).find(|&seed| violated(&report(bugs, seed).outcome) == Some(invariant));
+    println!("{invariant}: first fires on seed {seed:?} with {bugs:?}");
+    seed
+}
+
+#[test]
+fn election_safety_fires_when_servers_vote_twice() {
+    let bugs = Bugs {
+        vote_twice: true,
+        ..CORRECT
+    };
+    assert!(first_violation(bugs, ELECTION_SAFETY).is_some());
+}
+
+#[test]
+fn log_matching_fires_when_followers_skip_the_consistency_check() {
+    let bugs = Bugs {
+        skip_prev_check: true,
+        ..CORRECT
+    };
+    assert!(first_violation(bugs, LOG_MATCHING).is_some());
+}
+
+#[test]
+fn leader_completeness_fires_when_voters_ignore_the_candidates_log() {
+    let bugs = Bugs {
+        skip_vote_log_check: true,
+        ..CORRECT
+    };
+    assert!(first_violation(bugs, LEADER_COMPLETENESS).is_some());
+}
+
+#[test]
+fn state_machine_safety_fires_when_servers_apply_before_commit() {
+    let bugs = Bugs {
+        apply_uncommitted: true,
+        ..CORRECT
+    };
+    assert!(first_violation(bugs, STATE_MACHINE_SAFETY).is_some());
+}
+
+/// Two candidates, n0 and n1, that cannot reach each other, sharing one
+/// voter, n2, which crashes and restarts every 12 ms during the first
+/// elections. n3 can only vote for n0, n4 only for n1. The voters' clocks run
+/// at a quarter of the normal speed, so only n0 and n1 start elections.
+/// A correct n2 votes once per term; one that forgets its vote on restart can
+/// vote for both, and two leaders win the same term.
+fn split_vote(seed: u64) -> Scenario<Request> {
+    let mut scenario = Scenario::new(seed, NODES, Time(2_000_000));
+    let mut fault = |at: u64, fault: Fault| {
+        scenario.faults.push(TimedFault {
+            at: Time(at),
+            fault,
+        })
+    };
+    for (a, b) in [(0, 1), (0, 4), (1, 3)] {
+        for (from, to) in [(a, b), (b, a)] {
+            let (from, to) = (NodeId(from), NodeId(to));
+            fault(
+                1,
+                Fault::CutLink {
+                    from,
+                    to,
+                    duration: Duration::secs(10),
+                },
+            );
+        }
+    }
+    for node in (2..NODES).map(NodeId) {
+        fault(
+            1,
+            Fault::ClockSkew {
+                node,
+                jump_us: 0,
+                rate_ppm: 250_000,
+            },
+        );
+    }
+    for at in (100_000..400_000).step_by(12_000) {
+        let crash = Fault::Crash {
+            node: NodeId(2),
+            down_for: Duration::millis(3),
+        };
+        fault(at, crash);
+    }
+    scenario.faults.sort_by_key(|f| f.at);
+    scenario
+}
+
+#[test]
+fn forgetting_the_vote_on_restart_breaks_election_safety() {
+    let bugs = Bugs {
+        forget_vote_on_restart: true,
+        ..CORRECT
+    };
+    let mut caught = 0;
+    for seed in 0..100 {
+        let correct = check_with(CORRECT, split_vote(seed)).unwrap();
+        assert_eq!(correct, Outcome::Completed, "seed {seed}");
+        let broken = check_with(bugs, split_vote(seed)).unwrap();
+        caught += usize::from(violated(&broken) == Some(ELECTION_SAFETY));
+    }
+    println!("forget_vote_on_restart: election-safety fires on {caught} of 100 seeds");
+    assert!(caught > 0);
+}
+
+#[test]
+fn committing_unvouched_entries_breaks_state_machine_safety() {
+    // Found by hunting the broken server on generated seeds 0..2000 (only this
+    // one fails): a follower behind by more than one batch keeps a stale entry
+    // past the batch it just matched, and commits it on the leader's say-so.
+    let bugs = Bugs {
+        commit_unvouched: true,
+        ..CORRECT
+    };
+    let outcome = report(bugs, 413).outcome;
+    assert_eq!(
+        violated(&outcome),
+        Some(STATE_MACHINE_SAFETY),
+        "{outcome:?}"
+    );
+    assert_eq!(report(CORRECT, 413).outcome, Outcome::Completed);
+}
+
+#[test]
+fn stale_appended_replies_do_reach_a_leader_that_accepts_them() {
+    // The leader below raises match indexes on replies from older terms. That
+    // happens on generated seeds, but no invariant has caught it yet: it only
+    // does harm if the leader's own log was cut back below the stale reply's
+    // index between its two terms, and the reply stayed in flight across
+    // both elections. This test only shows the code path is exercised.
+    let bugs = Bugs {
+        accept_stale_appended: true,
+        ..CORRECT
+    };
+    let reached = (0..200)
+        .filter(|&seed| {
+            report(bugs, seed).trace.entries.iter().any(|e| {
+                matches!(&e.event, Event::Note { text, .. } if text.starts_with(node::STALE_NOTE))
+            })
+        })
+        .count();
+    assert!(reached > 0);
+}
+
+// ----- the correct servers -----
+
+#[test]
+fn correct_servers_pass_seeds_0_to_300_and_faults_really_bite() {
+    let (mut changes, mut leader_crashes, mut completed) = (0, 0, 0);
+    for seed in 0..300 {
+        let r = report(CORRECT, seed);
+        assert_eq!(r.outcome, Outcome::Completed, "seed {seed}");
+        let s = stats(&r.trace);
+        changes += usize::from(s.leaders.len() > 1);
+        leader_crashes += usize::from(s.leader_crashes > 0);
+        completed += usize::from(s.completed > 0);
+    }
+    // Not a quiet cluster: leaders change and crash, and clients get answers.
+    assert!(changes > 150, "{changes} seeds with a leader change");
+    assert!(
+        leader_crashes > 30,
+        "{leader_crashes} seeds with a leader crash"
+    );
+    assert!(
+        completed > 250,
+        "{completed} seeds with a completed operation"
+    );
+}
+
+/// Prints the numbers for seeds 0..10000 (slow: run with `--ignored`).
+#[test]
+#[ignore]
+fn print_fault_statistics_for_10000_seeds() {
+    let (mut changes, mut leader_crashes, mut completed_seeds, mut completed, mut refused) =
+        (0, 0, 0, 0, 0);
+    let (mut cas_ok, mut cas_failed) = (0, 0);
+    for seed in 0..10_000 {
+        let r = report(CORRECT, seed);
+        assert_eq!(r.outcome, Outcome::Completed, "seed {seed}");
+        let s = stats(&r.trace);
+        changes += usize::from(s.leaders.len() > 1);
+        leader_crashes += usize::from(s.leader_crashes > 0);
+        completed_seeds += usize::from(s.completed > 0);
+        completed += s.completed;
+        refused += s.not_leader;
+        cas_ok += s.cas_ok;
+        cas_failed += s.cas_failed;
+    }
+    println!(
+        "seeds 0..10000: {changes} with a leader change, {leader_crashes} with a leader crash, \
+         {completed_seeds} with a completed op; ops: {completed} completed, {refused} NotLeader, \
+         {} pending; {:.1} completed per seed; answered Cas: {cas_ok} ok, {cas_failed} failed \
+         ({:.1}% ok)",
+        10_000 * OPS as usize - completed - refused,
+        completed as f64 / 10_000.0,
+        100.0 * cas_ok as f64 / (cas_ok + cas_failed).max(1) as f64
+    );
+}
+
+// ----- determinism and viewers -----
+
+#[test]
+fn the_same_seed_gives_the_same_trace_hash() {
+    for seed in [0, 7, 453] {
+        let json = generate("correct", seed).unwrap();
+        let (a, b) = (
+            run("correct", &json).unwrap(),
+            run("correct", &json).unwrap(),
+        );
+        assert_eq!(a.trace_hash, b.trace_hash, "seed {seed}");
+        assert_eq!(a.trace, b.trace, "seed {seed}");
+        assert_eq!(a.trace_hash, a.trace.hash());
+    }
+    assert_ne!(report(CORRECT, 1).trace_hash, report(CORRECT, 2).trace_hash);
+}
+
+#[test]
+fn state_rebuilt_from_the_trace_matches_describe_at_the_end() {
+    let mut down_at_end = 0;
+    for seed in (0..60).chain([453]) {
+        let (_, sim) = finished(CORRECT, generate_scenario(seed));
+        let mut states: Vec<Option<Value>> = vec![None; NODES as usize];
+        for e in &sim.trace().entries {
+            match &e.event {
+                Event::State { node, state } => states[node.0 as usize] = Some(state.clone()),
+                Event::Crash { node } => states[node.0 as usize] = None,
+                _ => {}
+            }
+        }
+        for id in (0..NODES).map(NodeId) {
+            let live = sim.node(id).map(Node::describe);
+            down_at_end += usize::from(live.is_none());
+            assert_eq!(states[id.0 as usize], live, "seed {seed} {id:?}");
+        }
+    }
+    assert!(down_at_end > 0);
+}
+
+// ----- the AppSpec boundary -----
+
+#[test]
+fn check_gives_the_same_outcome_as_run() {
+    for seed in 0..20 {
+        let json = generate("correct", seed).unwrap();
+        assert_eq!(
+            check("correct", &json),
+            run("correct", &json).map(|r| r.outcome)
+        );
+    }
+}
+
+#[test]
+fn bad_input_is_an_error() {
+    assert!(generate("nope", 0).unwrap_err().contains("unknown variant"));
+    assert!(run("nope", "{}").unwrap_err().contains("unknown variant"));
+    assert!(
+        run("correct", "{oops")
+            .unwrap_err()
+            .contains("bad scenario")
+    );
+    let mut scenario = generate_scenario(0);
+    scenario.nodes = 0;
+    assert!(run_with(CORRECT, scenario).is_err());
+    let mut scenario = generate_scenario(0);
+    scenario.max_events = u64::MAX;
+    assert!(run_with(CORRECT, scenario).is_err());
+    let json = generate("correct", 0).unwrap();
+    assert!(
+        shrink("correct", &json)
+            .unwrap_err()
+            .contains("does not fail")
+    );
+}
+
+#[test]
+fn hostile_but_valid_scenarios_do_not_panic() {
+    // Requests to servers that do not exist, faults on missing servers, a
+    // one-server cluster and a large one.
+    for nodes in [1, 2, 16] {
+        let mut scenario = generate_scenario(3);
+        scenario.nodes = nodes;
+        for op in &mut scenario.ops {
+            op.node = NodeId(op.node.0 * 7);
+        }
+        scenario.faults.push(TimedFault {
+            at: Time(1),
+            fault: Fault::Crash {
+                node: NodeId(99),
+                down_for: Duration(u64::MAX),
+            },
+        });
+        scenario.max_events = 50_000;
+        let json = serde_json::to_string(&scenario).unwrap();
+        assert!(run("correct", &json).is_ok(), "{nodes} nodes");
+    }
+}
+
+#[test]
+fn a_one_server_cluster_answers_every_command_it_receives() {
+    let mut scenario = calm(5);
+    scenario.nodes = 1;
+    for op in &mut scenario.ops {
+        op.node = NodeId(0);
+    }
+    let (outcome, sim) = finished(CORRECT, scenario);
+    assert_eq!(outcome, Outcome::Completed);
+    let s = stats(sim.trace());
+    // Ops before the first election are refused; all later ones complete.
+    assert!(s.completed > 90, "{s:?}");
+    assert_eq!(s.completed + s.not_leader, OPS as usize);
+}
+
+#[test]
+fn shrinking_keeps_a_failure_of_a_broken_server() {
+    // Shrinking works for raft-kv too: a failure caused by a broken server
+    // shrinks to something no larger that fails the same way.
+    let bugs = Bugs {
+        skip_vote_log_check: true,
+        ..CORRECT
+    };
+    let seed = first_violation(bugs, LEADER_COMPLETENESS).unwrap();
+    let big = generate_scenario(seed);
+    let small = shrink_with(bugs, &big).unwrap();
+    assert!(small.faults.len() <= big.faults.len());
+    assert!(small.ops.len() <= big.ops.len());
+    let outcome = check_with(bugs, small).unwrap();
+    assert_eq!(violated(&outcome), Some(LEADER_COMPLETENESS));
+}

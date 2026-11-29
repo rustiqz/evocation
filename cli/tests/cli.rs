@@ -79,6 +79,35 @@ fn list_shows_the_lock_service_and_its_variants() {
     assert_eq!(r.code, 0);
     assert!(r.stdout.contains("lock-service"), "{}", r.stdout);
     assert!(r.stdout.contains("buggy (default), fenced"), "{}", r.stdout);
+    assert!(r.stdout.contains("raft-kv"), "{}", r.stdout);
+    assert!(r.stdout.contains("correct (default)"), "{}", r.stdout);
+}
+
+#[test]
+fn raft_kv_runs_cleanly_and_replays_with_the_same_hash() {
+    let run = evocation(&["run", "--app", "raft-kv", "--seed", "7"]);
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert!(run.stdout.contains("completed"), "{}", run.stdout);
+    let path = temp("raft7.json");
+    std::fs::write(&path, (raft_kv::app().generate)("correct", 7).unwrap()).unwrap();
+    let replay = evocation(&[
+        "replay",
+        "--app",
+        "raft-kv",
+        "--file",
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(replay.code, 0);
+    assert_eq!(printed_hash(&replay.stdout), printed_hash(&run.stdout));
+    let hunt = evocation(&[
+        "hunt", "--app", "raft-kv", "--seeds", "0..20", "--jobs", "2",
+    ]);
+    assert_eq!(hunt.code, 0, "{}", hunt.stdout);
+    assert!(
+        hunt.stdout.contains("no failure in seeds 0..20"),
+        "{}",
+        hunt.stdout
+    );
 }
 
 #[test]

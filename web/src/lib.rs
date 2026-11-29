@@ -23,7 +23,7 @@ mod tests;
 
 /// Every app the playground knows about (the same list as the CLI).
 fn apps() -> Vec<AppSpec> {
-    vec![lock_service::app()]
+    vec![lock_service::app(), raft_kv::app()]
 }
 
 /// The most seeds one `hunt` call may check. The page hunts in chunks, so a
