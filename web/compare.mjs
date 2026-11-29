@@ -2,8 +2,8 @@
 //
 // For every variant of each app below and seeds 0..200 (200 excluded) plus
 // 453, the wasm build and `evocation run` must report the same outcome and
-// trace hash. For the listed shrink seeds, the shrunk scenarios must be
-// identical. (raft-kv has no failing seed to shrink.)
+// trace hash. For the listed shrink seeds (lock-service buggy 11 and 453,
+// raft-kv stale-reads 53), the shrunk scenarios must be identical.
 // Exits 1 on any mismatch, 2 if something cannot run at all.
 //
 // Usage: node web/compare.mjs [path/to/pkg] [path/to/evocation]
@@ -22,7 +22,7 @@ const run = promisify(execFile);
 const SEEDS = [...Array.from({ length: 200 }, (_, i) => String(i)), "453"];
 const APPS = [
   { app: "lock-service", variants: ["buggy", "fenced"], shrink: { variant: "buggy", seeds: ["11", "453"] } },
-  { app: "raft-kv", variants: ["correct"], shrink: null },
+  { app: "raft-kv", variants: ["correct", "stale-reads"], shrink: { variant: "stale-reads", seeds: ["53"] } },
 ];
 
 const pkg = resolve(process.argv[2] ?? "web/static/pkg");
