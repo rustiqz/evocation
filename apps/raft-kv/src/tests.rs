@@ -791,3 +791,119 @@ fn shrinking_keeps_a_failure_of_a_broken_server() {
     let outcome = check_with(bugs, small).unwrap();
     assert_eq!(violated(&outcome), Some(LEADER_COMPLETENESS));
 }
+
+// ----- linearizability -----
+
+/// A simulation of the generated scenario for `seed` *without* the four Raft
+/// invariants, so a broken server runs to the end and its client history is
+/// judged on its own.
+fn without_invariants(bugs: Bugs, seed: u64) -> Simulation<RaftNode> {
+    Simulation::new(generate_scenario(seed), move |id, peers| {
+        RaftNode::new(id, peers, bugs)
+    })
+}
+
+/// What checking one run's history found, and the work it took.
+struct Checked {
+    verdict: Result<(), (&'static str, String)>,
+    /// Operations checked (everything but `NotLeader`), and how many pending.
+    ops: usize,
+    pending: usize,
+    /// Budget units used.
+    work: u64,
+}
+
+fn check_history_of(sim: &Simulation<RaftNode>) -> Checked {
+    let ops = linearizability::operations(sim.history());
+    let mut budget = linearizability::BUDGET;
+    let verdict = linearizability::check_operations(&ops, &mut budget);
+    Checked {
+        verdict,
+        pending: ops.iter().filter(|(_, o)| o.returned.is_none()).count(),
+        ops: ops.len(),
+        work: linearizability::BUDGET - budget,
+    }
+}
+
+#[test]
+fn correct_servers_give_linearizable_histories_on_seeds_0_to_2000() {
+    let (mut ops, mut pending, mut work, mut max_work) = (0, 0, 0, 0);
+    for seed in 0..2000 {
+        let mut sim = without_invariants(CORRECT, seed);
+        assert_eq!(sim.run(), Outcome::Completed, "seed {seed}");
+        let c = check_history_of(&sim);
+        assert_eq!(c.verdict, Ok(()), "seed {seed}");
+        ops += c.ops;
+        pending += c.pending;
+        work += c.work;
+        max_work = max_work.max(c.work);
+    }
+    println!(
+        "seeds 0..2000: {ops} operations checked ({pending} pending); \
+         work per seed: mean {}, max {max_work} (budget {})",
+        work / 2000,
+        linearizability::BUDGET
+    );
+    // Not vacuous: a fair number of answered operations per seed.
+    assert!(ops - pending > 2000 * 10, "{} answered", ops - pending);
+    // Far from the budget, so the bound never decides a generated run.
+    assert!(max_work < linearizability::BUDGET / 10);
+}
+
+#[test]
+fn applying_before_commit_breaks_linearizability() {
+    // A leader that applies (and answers) before an entry is committed can
+    // acknowledge a write that a later leader never had.
+    let bugs = Bugs {
+        apply_uncommitted: true,
+        ..CORRECT
+    };
+    let seed = (0..200)
+        .find(|&seed| {
+            let mut sim = without_invariants(bugs, seed);
+            sim.run();
+            check_history_of(&sim).verdict.is_err()
+        })
+        .expect("some seed in 0..200 is not linearizable");
+    println!("apply_uncommitted: first non-linearizable history on seed {seed}");
+
+    // Through the app's own path, the failure is a violation of
+    // `linearizability`, logged as the last trace entry.
+    let r = report_of(without_invariants(bugs, seed));
+    assert_eq!(violated(&r.outcome), Some(linearizability::LINEARIZABILITY));
+    let Outcome::Violation { event_index, .. } = r.outcome else {
+        unreachable!()
+    };
+    assert_eq!(event_index, r.trace.entries.len() - 1);
+    assert!(matches!(
+        &r.trace.entries[event_index].event,
+        Event::Violation { invariant, .. } if invariant == linearizability::LINEARIZABILITY
+    ));
+    assert_eq!(r.trace_hash, r.trace.hash());
+}
+
+/// Wall-clock cost of the checker per seed (run with `--ignored`; the only
+/// test that reads a real clock, and it never feeds a simulation).
+#[test]
+#[ignore]
+#[allow(clippy::disallowed_types)]
+fn print_checker_time_per_seed() {
+    use std::time::Instant;
+    let (mut total, mut max, mut max_seed) = (0u128, 0u128, 0);
+    for seed in 0..2000 {
+        let mut sim = without_invariants(CORRECT, seed);
+        sim.run();
+        let start = Instant::now();
+        let c = check_history_of(&sim);
+        let us = start.elapsed().as_micros();
+        assert_eq!(c.verdict, Ok(()), "seed {seed}");
+        total += us;
+        if us > max {
+            (max, max_seed) = (us, seed);
+        }
+    }
+    println!(
+        "checker time over seeds 0..2000: mean {} us, max {max} us (seed {max_seed})",
+        total / 2000
+    );
+}
