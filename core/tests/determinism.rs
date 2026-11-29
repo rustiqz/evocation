@@ -81,7 +81,31 @@ fn run(s: Scenario<Read>) -> (Outcome, Trace) {
     (outcome, sim.trace().clone())
 }
 
+/// How `Trace::hash` was first defined: FNV-1a over the whole JSON-lines text.
+/// The streaming version must give exactly this value, or old hashes break.
+fn original_hash(trace: &Trace) -> u64 {
+    trace
+        .to_json_lines()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+}
+
+#[test]
+fn hash_of_an_empty_trace_matches_its_original_definition() {
+    let empty = Trace::default();
+    assert_eq!(empty.hash(), original_hash(&empty));
+    assert_eq!(empty.hash(), 0xcbf2_9ce4_8422_2325); // FNV-1a of no bytes
+}
+
 proptest! {
+    #[test]
+    fn hash_matches_its_original_definition(seed in any::<u64>()) {
+        let (_, trace) = run(scenario(seed));
+        prop_assert_eq!(trace.hash(), original_hash(&trace));
+    }
+
     #[test]
     fn same_seed_same_trace(seed in any::<u64>()) {
         let (a_out, a) = run(scenario(seed));
