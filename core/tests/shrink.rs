@@ -160,6 +160,118 @@ fn some_random_scenarios_fail_each_invariant() {
     assert!(names.iter().any(|n| n == "acked-1"), "{names:?}");
 }
 
+// ----- the shrinker's logic, with fake run functions -----
+//
+// A fake run decides failure from which numbered faults and ops a scenario
+// holds, so each test can set up exactly the shape it is about.
+
+/// Fault `i` is a pause of node `i` at time `i`; op `i` carries request `i`.
+fn numbered(faults: u32, ops: u32) -> Scenario<u32> {
+    let mut s = Scenario::new(0, 1, Time(1_000));
+    s.faults = (0..faults)
+        .map(|i| TimedFault {
+            at: Time(i as u64),
+            fault: Fault::Pause {
+                node: NodeId(i),
+                duration: Duration(1),
+            },
+        })
+        .collect();
+    s.ops = (0..ops)
+        .map(|i| ClientOp {
+            at: Time(i as u64),
+            client: ClientId(0),
+            node: NodeId(0),
+            request: i,
+        })
+        .collect();
+    s
+}
+
+/// The numbers of the faults a scenario holds.
+fn fault_numbers(s: &Scenario<u32>) -> Vec<u32> {
+    s.faults
+        .iter()
+        .map(|f| match f.fault {
+            Fault::Pause { node, .. } => node.0,
+            _ => unreachable!("numbered scenarios only hold pauses"),
+        })
+        .collect()
+}
+
+fn has_fault(s: &Scenario<u32>, i: u32) -> bool {
+    fault_numbers(s).contains(&i)
+}
+
+fn has_op(s: &Scenario<u32>, i: u32) -> bool {
+    s.ops.iter().any(|op| op.request == i)
+}
+
+/// A failure of invariant `bad` at time 500.
+fn fail_if(cond: bool) -> Option<Failure> {
+    cond.then(|| Failure {
+        invariant: "bad".into(),
+        time: Time(500),
+    })
+}
+
+#[test]
+fn subset_search_finds_one_cause_where_chunk_removal_would_keep_four() {
+    // Fault 0 alone fails, and so do faults 6..=9 together. Chunk removal
+    // first drops faults 0..5 (still failing, through 6..=9) and ends with four.
+    let run = |s: &Scenario<u32>| fail_if(has_fault(s, 0) || (6..=9).all(|i| has_fault(s, i)));
+    let small = shrink(&numbered(10, 0), run).unwrap();
+    assert_eq!(fault_numbers(&small), vec![0]);
+}
+
+#[test]
+fn removing_ops_can_make_faults_removable_so_rounds_repeat() {
+    // Fails while fault 5 is present or op 2 is absent. Fault 5 cannot go
+    // while op 2 is there, op 2 can go while fault 5 is there; after that, a
+    // second round of fault removal takes fault 5 too.
+    let run = |s: &Scenario<u32>| fail_if(has_fault(s, 5) || !has_op(s, 2));
+    let small = shrink(&numbered(10, 4), run).unwrap();
+    assert_eq!(fault_numbers(&small), Vec::<u32>::new());
+    assert!(small.ops.is_empty(), "{:?}", small.ops);
+}
+
+#[test]
+fn an_earlier_deadline_that_changes_the_outcome_is_not_kept() {
+    let input = numbered(3, 0);
+    // The failure is reported at 500 but needs the run to go on to 1000.
+    let passes_early = |s: &Scenario<u32>| fail_if(s.deadline >= Time(1_000));
+    assert_eq!(shrink(&input, passes_early).unwrap().deadline, Time(1_000));
+
+    // Same, but stopping early fails a different invariant.
+    let other_early = |s: &Scenario<u32>| match s.deadline >= Time(1_000) {
+        true => fail_if(true),
+        false => Some(Failure {
+            invariant: "other".into(),
+            time: Time(400),
+        }),
+    };
+    assert_eq!(shrink(&input, other_early).unwrap().deadline, Time(1_000));
+
+    // And when it does not matter, the deadline drops to the violation time.
+    let always = |_: &Scenario<u32>| fail_if(true);
+    assert_eq!(shrink(&input, always).unwrap().deadline, Time(500));
+}
+
+#[test]
+fn more_than_twenty_faults_skip_the_subset_search_and_still_shrink() {
+    let needed = [3, 17, 25];
+    let mut tried: Vec<usize> = Vec::new();
+    let small = shrink(&numbered(30, 0), |s| {
+        tried.push(s.faults.len());
+        fail_if(needed.iter().all(|&i| has_fault(s, i)))
+    })
+    .unwrap();
+    assert_eq!(fault_numbers(&small), needed);
+    // Runs: the input (30), then chunk removal: everything (0), then the
+    // first half (15 left). A subset search would have tried 1 fault next.
+    assert_eq!(&tried[..3], &[30, 0, 15]);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
