@@ -44,10 +44,22 @@ Requirements R5.x, R6.1, design sections 11, 13 and 15.
 
 ## M6: web playground (Dec 1) - branch `feat/m6-web`
 Requirements R6.2, design sections 14 and 16.
-- [ ] `Event::State` snapshots and `describe()` for the lock service
-- [ ] wasm wrapper and static UI
-- [ ] GitHub Actions deploy to Pages; live URL works
-- [ ] Verify browser and CLI trace hashes match for the same seed
+- [ ] `Event::State` snapshots (cleared by a crash) and `describe()` for all
+      three lock-service roles
+- [ ] Tests: state events only on change, re-emitted after a restart, state
+      rebuilt from the trace matches `describe()` at the end of a run; seed 11
+      is still the lowest failing seed, seed 453 still shrinks to one pause and
+      seed 11 to three faults
+- [ ] wasm wrapper: `list_apps`, `hunt`, `run`, `shrink`; native tests (results
+      match `AppSpec`, bad input is an error)
+- [ ] Static UI in a Web Worker: hunt, run, shrink (faults before and after),
+      replay the shrunk scenario, timeline, state panel, messages, hash
+- [ ] `web/compare.mjs`: wasm and CLI agree on seeds 0..200 plus 453 (outcome,
+      trace hash) and on the shrunk scenarios for seeds 11 and 453
+- [ ] `check.sh` builds the web crate for wasm32
+- [ ] GitHub Actions: check, wasm build and compare on PRs; deploy to Pages on
+      push to `main`; Pages source set to "GitHub Actions"
+- [ ] Live URL works (after merge)
 
 ## M4: Raft KV (Dec 2) - branch `feat/m4-raft-kv`
 Requirements R4.1, design section 17.
