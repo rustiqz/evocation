@@ -59,17 +59,16 @@ Requirements R6.2, design sections 14 and 16.
 - [x] `web/compare.mjs`: wasm and CLI agree on seeds 0..200 plus 453 (outcome,
       trace hash) and on the shrunk scenarios for seeds 11 and 453
 - [x] `check.sh` builds the web crate for wasm32
-- [ ] GitHub Actions: check, wasm build and compare on PRs; deploy to Pages on
+- [x] GitHub Actions: check, wasm build and compare on PRs; deploy to Pages on
       push to `main`; Pages source set to "GitHub Actions"
-      (workflow written and passes actionlint; not yet run; Pages source not set)
-- [ ] Live URL works (after merge)
+- [x] Live URL works: https://rustiqz.github.io/evocation/
 
 ## M4: Raft KV (Dec 2) - branch `feat/m4-raft-kv`
 Requirements R4.1, design section 17.
-- [ ] Election, replication, persistence
-- [ ] KV `get/put/cas`, client workload, `describe()`
-- [ ] Four safety invariants; `app()` added to CLI and web
-- [ ] Hunt seeds 0..10000 clean (fix bugs until it is)
+- [x] Election, replication, persistence
+- [x] KV `get/put/cas`, client workload, `describe()`
+- [x] Four safety invariants; `app()` added to CLI and web
+- [x] Hunt seeds 0..10000 clean (fix bugs until it is)
 
 ## Checker (Dec 3) - branch `feat/linearizability`
 Requirements R4.2, design section 18.
