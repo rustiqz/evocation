@@ -6,11 +6,18 @@
 //! by side.
 //!
 //! Exit codes: 0 clean, 1 violation or event limit, 2 usage or input error.
+//!
+//! Nothing here uses `println!`: it panics when stdout fails. All output goes
+//! through [`Out`], which treats a closed pipe (`evocation hunt | head -1`) as
+//! "stop printing" and any other write error as exit code 2.
+
+// `println!` and friends panic on write errors; output goes through `Out`.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 use clap::{Args, Parser, Subcommand};
 use evocation_core::{AppSpec, Outcome, Time};
 use rayon::prelude::*;
-use std::num::NonZeroUsize;
+use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -47,9 +54,9 @@ enum Command {
         /// Seeds to try, as START..END (END excluded).
         #[arg(long, default_value = "0..10000", value_parser = parse_seeds)]
         seeds: Range<u64>,
-        /// Worker threads (default: one per CPU).
-        #[arg(long)]
-        jobs: Option<NonZeroUsize>,
+        /// Worker threads, 1 to 256 (default: one per CPU).
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=MAX_JOBS))]
+        jobs: Option<u16>,
     },
     /// Run a scenario saved as JSON.
     Replay {
@@ -100,32 +107,95 @@ enum Exit {
     Failed = 1,
 }
 
+/// More threads than this is a typo, not a machine.
+const MAX_JOBS: i64 = 256;
+
+/// Standard output that never panics.
+struct Out {
+    /// Where lines go: stdout, or a buffer in tests.
+    sink: Box<dyn Write>,
+    /// The reader went away (a closed pipe): stop printing, keep working.
+    closed: bool,
+    /// Any other write error. Printing stops and the command exits with 2.
+    error: Option<String>,
+}
+
+impl Out {
+    fn stdout() -> Out {
+        Out::to(Box::new(io::stdout()))
+    }
+
+    fn to(sink: Box<dyn Write>) -> Out {
+        Out {
+            sink,
+            closed: false,
+            error: None,
+        }
+    }
+
+    fn line(&mut self, text: std::fmt::Arguments) {
+        if self.closed || self.error.is_some() {
+            return;
+        }
+        let result = writeln!(self.sink, "{text}");
+        self.record(result);
+    }
+
+    fn record(&mut self, result: io::Result<()>) {
+        match result {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => self.closed = true,
+            Err(e) => self.error = Some(format!("cannot write to stdout: {e}")),
+        }
+    }
+
+    /// Flush what is left; `Err` if any write failed (other than a closed pipe).
+    fn finish(mut self) -> Result<(), String> {
+        if !self.closed && self.error.is_none() {
+            let result = self.sink.flush();
+            self.record(result);
+        }
+        self.error.map_or(Ok(()), Err)
+    }
+}
+
+/// `say!(out, "...", args)`: print one line through `out`.
+macro_rules! say {
+    ($out:expr, $($arg:tt)*) => {
+        $out.line(format_args!($($arg)*))
+    };
+}
+
 /// Every app the CLI knows about.
 fn apps() -> Vec<AppSpec> {
     vec![lock_service::app()]
 }
 
 fn main() -> ExitCode {
-    // Clap prints usage errors itself and exits with code 2.
+    // Clap prints usage errors itself (ignoring write errors) and exits with 2.
     let cli = Cli::parse();
-    match execute(cli.command) {
+    let mut out = Out::stdout();
+    let result = execute(cli.command, &mut out);
+    let printed = out.finish();
+    match result.and_then(|exit| printed.map(|()| exit)) {
         Ok(exit) => ExitCode::from(exit as u8),
         Err(message) => {
-            eprintln!("error: {message}");
+            // If stderr fails too there is no one left to tell.
+            let _ = writeln!(io::stderr(), "error: {message}");
             ExitCode::from(2)
         }
     }
 }
 
 /// Run one command. `Err` is a usage or input error.
-fn execute(command: Command) -> Result<Exit, String> {
+fn execute(command: Command, out: &mut Out) -> Result<Exit, String> {
     match command {
         Command::List => {
             for app in apps() {
-                println!("{}: {}", app.name, app.description);
+                say!(out, "{}: {}", app.name, app.description);
                 let (default, others) = app.variants.split_first().unwrap_or((&"", &[]));
                 let others: String = others.iter().map(|v| format!(", {v}")).collect();
-                println!("  variants: {default} (default){others}");
+                say!(out, "  variants: {default} (default){others}");
             }
             Ok(Exit::Clean)
         }
@@ -136,8 +206,8 @@ fn execute(command: Command) -> Result<Exit, String> {
         } => {
             let (app, variant) = resolve(&target)?;
             let scenario = (app.generate)(&variant, seed)?;
-            println!("{} ({variant}), seed {seed}", app.name);
-            run_and_report(&app, &variant, &scenario, trace.as_deref())
+            say!(out, "{} ({variant}), seed {seed}", app.name);
+            run_and_report(out, &app, &variant, &scenario, trace.as_deref())
         }
         Command::Replay {
             target,
@@ -146,8 +216,8 @@ fn execute(command: Command) -> Result<Exit, String> {
         } => {
             let (app, variant) = resolve(&target)?;
             let scenario = read(&file)?;
-            println!("{} ({variant}), scenario {}", app.name, file.display());
-            run_and_report(&app, &variant, &scenario, trace.as_deref())
+            say!(out, "{} ({variant}), scenario {}", app.name, file.display());
+            run_and_report(out, &app, &variant, &scenario, trace.as_deref())
         }
         Command::Hunt {
             target,
@@ -155,20 +225,20 @@ fn execute(command: Command) -> Result<Exit, String> {
             jobs,
         } => {
             let (app, variant) = resolve(&target)?;
-            hunt_command(&app, &variant, seeds, jobs)
+            hunt_command(out, &app, &variant, seeds, jobs)
         }
         Command::Shrink {
             target,
             source,
-            out,
+            out: out_path,
         } => {
             let (app, variant) = resolve(&target)?;
             let scenario = match (source.seed, &source.file) {
                 (Some(seed), _) => (app.generate)(&variant, seed)?,
                 (None, Some(file)) => read(file)?,
-                (None, None) => unreachable!("clap requires --seed or --file"),
+                (None, None) => return Err("give --seed or --file".into()), // clap prevents this
             };
-            shrink_command(&app, &variant, &scenario, out.as_deref())
+            shrink_command(out, &app, &variant, &scenario, out_path.as_deref())
         }
     }
 }
@@ -202,39 +272,43 @@ fn resolve(target: &Target) -> Result<(AppSpec, String), String> {
 
 /// `run` and `replay`: run one scenario, print the outcome and trace hash.
 fn run_and_report(
+    out: &mut Out,
     app: &AppSpec,
     variant: &str,
     scenario: &str,
     trace_out: Option<&Path>,
 ) -> Result<Exit, String> {
     let report = (app.run)(variant, scenario)?;
-    println!("outcome: {}", describe(&report.outcome));
-    println!(
+    say!(out, "outcome: {}", describe(&report.outcome));
+    say!(
+        out,
         "trace:   {} entries, hash {:016x}",
         report.trace.entries.len(),
         report.trace_hash
     );
     if let Some(path) = trace_out {
         write(path, &report.trace.to_json_lines())?;
-        println!("trace written to {}", path.display());
+        say!(out, "trace written to {}", path.display());
     }
     Ok(exit_for(&report.outcome))
 }
 
 fn hunt_command(
+    out: &mut Out,
     app: &AppSpec,
     variant: &str,
     seeds: Range<u64>,
-    jobs: Option<NonZeroUsize>,
+    jobs: Option<u16>,
 ) -> Result<Exit, String> {
     let mut pool = rayon::ThreadPoolBuilder::new();
     if let Some(jobs) = jobs {
-        pool = pool.num_threads(jobs.get());
+        pool = pool.num_threads(jobs.into());
     }
     let pool = pool
         .build()
         .map_err(|e| format!("cannot start threads: {e}"))?;
-    println!(
+    say!(
+        out,
         "hunting {} ({variant}) over seeds {}..{} with {} jobs",
         app.name,
         seeds.start,
@@ -245,15 +319,18 @@ fn hunt_command(
     let check = |seed| (app.check)(variant, &(app.generate)(variant, seed)?);
     match pool.install(|| hunt(seeds.clone(), check))? {
         None => {
-            println!("no failure in seeds {}..{}", seeds.start, seeds.end);
+            say!(out, "no failure in seeds {}..{}", seeds.start, seeds.end);
             Ok(Exit::Clean)
         }
         Some((seed, outcome)) => {
-            println!("lowest failing seed: {seed}");
-            println!("outcome: {}", describe(&outcome));
+            say!(out, "lowest failing seed: {seed}");
+            say!(out, "outcome: {}", describe(&outcome));
             let args = format!("--app {} --variant {variant} --seed {seed}", app.name);
-            println!("replay:  evocation run {args}");
-            println!("shrink:  evocation shrink {args} --out min.json");
+            say!(out, "replay:  evocation run {args}");
+            // Only a violation can be shrunk; an event limit cannot.
+            if matches!(outcome, Outcome::Violation { .. }) {
+                say!(out, "shrink:  evocation shrink {args} --out min.json");
+            }
             Ok(Exit::Failed)
         }
     }
@@ -278,24 +355,64 @@ fn hunt(
 }
 
 fn shrink_command(
+    out: &mut Out,
     app: &AppSpec,
     variant: &str,
     scenario: &str,
-    out: Option<&Path>,
+    out_path: Option<&Path>,
 ) -> Result<Exit, String> {
+    let big = Size::of(scenario)?;
     let before = (app.check)(variant, scenario)?;
-    println!("{} ({variant})", app.name);
-    println!("input:   {}", describe(&before));
+    say!(out, "{} ({variant})", app.name);
+    say!(out, "input:    {}", describe(&before));
     let small = (app.shrink)(variant, scenario)?;
     let after = (app.check)(variant, &small)?;
-    println!("shrunk:  {}", describe(&after));
-    println!("scenario: {small}");
-    if let Some(path) = out {
+    let little = Size::of(&small)?;
+    say!(out, "shrunk:   {}", describe(&after));
+    say!(out, "faults:   {} -> {}", big.faults, little.faults);
+    say!(out, "ops:      {} -> {}", big.ops, little.ops);
+    say!(
+        out,
+        "deadline: {} -> {}",
+        seconds(big.deadline),
+        seconds(little.deadline)
+    );
+    say!(out, "scenario: {small}");
+    if let Some(path) = out_path {
         write(path, &format!("{small}\n"))?;
-        println!("written to {}", path.display());
+        say!(out, "written to {}", path.display());
     }
     // The shrunk scenario fails by construction: report it like `run` would.
     Ok(exit_for(&after))
+}
+
+/// What the shrink summary shows of a scenario. The CLI does not know the
+/// app's request type, so it reads these fields from the JSON directly.
+struct Size {
+    faults: usize,
+    ops: usize,
+    deadline: Time,
+}
+
+impl Size {
+    fn of(scenario_json: &str) -> Result<Size, String> {
+        let value: serde_json::Value =
+            serde_json::from_str(scenario_json).map_err(|e| format!("bad scenario: {e}"))?;
+        let count = |key: &str| {
+            value[key]
+                .as_array()
+                .map(Vec::len)
+                .ok_or_else(|| format!("bad scenario: no '{key}' list"))
+        };
+        let deadline = value["deadline"]
+            .as_u64()
+            .ok_or("bad scenario: no deadline")?;
+        Ok(Size {
+            faults: count("faults")?,
+            ops: count("ops")?,
+            deadline: Time(deadline),
+        })
+    }
 }
 
 fn exit_for(outcome: &Outcome) -> Exit {
@@ -411,6 +528,96 @@ mod tests {
             _ => Ok(Outcome::Completed),
         };
         assert_eq!(hunt(0..10, broken), Err("seed 5: broken".into()));
+    }
+
+    /// A buffer the test can read after `Out` took ownership of a handle.
+    #[derive(Clone, Default)]
+    struct Shared(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A fake app whose scenario is just the seed: seed 3 hits the event
+    /// limit and seed 5 violates an invariant.
+    fn fake_app() -> AppSpec {
+        fn generate(_: &str, seed: u64) -> Result<String, String> {
+            Ok(seed.to_string())
+        }
+        fn check(_: &str, scenario: &str) -> Result<Outcome, String> {
+            Ok(match scenario {
+                "3" => Outcome::EventLimit,
+                "5" => violation(),
+                _ => Outcome::Completed,
+            })
+        }
+        fn run(_: &str, _: &str) -> Result<evocation_core::RunReport, String> {
+            Err("not used".into())
+        }
+        fn shrink(_: &str, _: &str) -> Result<String, String> {
+            Err("not used".into())
+        }
+        AppSpec {
+            name: "fake",
+            description: "",
+            variants: &["v"],
+            generate,
+            run,
+            check,
+            shrink,
+        }
+    }
+
+    fn hunt_output(seeds: Range<u64>) -> (Exit, String) {
+        let buffer = Shared::default();
+        let mut out = Out::to(Box::new(buffer.clone()));
+        let exit = hunt_command(&mut out, &fake_app(), "v", seeds, Some(2)).unwrap();
+        out.finish().unwrap();
+        let text = String::from_utf8(buffer.0.borrow().clone()).unwrap();
+        (exit, text)
+    }
+
+    #[test]
+    fn hunt_hints_at_shrinking_only_for_a_violation() {
+        let (exit, text) = hunt_output(0..10);
+        assert_eq!(exit, Exit::Failed);
+        assert!(text.contains("lowest failing seed: 3"), "{text}");
+        assert!(text.contains("event limit"), "{text}");
+        assert!(text.contains("replay:  evocation run"), "{text}");
+        assert!(!text.contains("shrink"), "{text}");
+
+        let (exit, text) = hunt_output(4..10);
+        assert_eq!(exit, Exit::Failed);
+        assert!(text.contains("lowest failing seed: 5"), "{text}");
+        assert!(text.contains("replay:  evocation run"), "{text}");
+        assert!(text.contains("shrink:  evocation shrink"), "{text}");
+    }
+
+    #[test]
+    fn output_errors_are_reported_and_a_closed_pipe_is_not() {
+        /// A sink that fails every write with `kind`.
+        struct Failing(io::ErrorKind);
+        impl Write for Failing {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(self.0.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(self.0.into())
+            }
+        }
+        let mut out = Out::to(Box::new(Failing(io::ErrorKind::BrokenPipe)));
+        say!(out, "lost");
+        assert_eq!(out.finish(), Ok(()));
+
+        let mut out = Out::to(Box::new(Failing(io::ErrorKind::StorageFull)));
+        say!(out, "lost");
+        assert!(out.finish().unwrap_err().contains("cannot write to stdout"));
     }
 
     #[test]

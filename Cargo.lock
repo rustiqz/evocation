@@ -252,6 +252,7 @@ dependencies = [
  "evocation-core",
  "lock-service",
  "rayon",
+ "serde_json",
 ]
 
 [[package]]

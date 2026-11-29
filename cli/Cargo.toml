@@ -14,3 +14,4 @@ evocation-core.workspace = true
 lock-service = { path = "../apps/lock-service" }
 clap = { version = "4", features = ["derive"] }
 rayon = "1"
+serde_json.workspace = true
