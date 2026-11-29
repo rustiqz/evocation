@@ -16,6 +16,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Disk key of the durable state.
 const STATE: &str = "raft";
 
+/// Note logged when a leader with `accept_stale_appended` raises a match
+/// index because of a reply from an older term.
+pub(crate) const STALE_NOTE: &str = "raised match index on a stale Appended";
+
 /// Election timeout, drawn anew each time: 150-300 ms. The spread makes split
 /// votes rare, so an election usually settles in one round.
 const ELECTION_MIN_MS: u64 = 150;
@@ -180,7 +184,9 @@ impl RaftNode {
     fn step_down(&mut self, ctx: &mut Ctx<Self>, term: u64) {
         if term > self.term {
             self.term = term;
-            self.voted_for = None;
+            if !self.bugs.keep_vote_on_new_term {
+                self.voted_for = None;
+            }
             self.leader = None;
             self.dirty = true;
         }
@@ -384,7 +390,12 @@ impl RaftNode {
             self.dirty = true;
         }
         // Commit what the leader has committed, as far as we match it.
-        self.commit = self.commit.max(commit.min(vouched));
+        let known = if self.bugs.commit_unvouched {
+            self.last_index()
+        } else {
+            vouched
+        };
+        self.commit = self.commit.max(commit.min(known));
         self.apply(ctx);
         reply(ctx, self.term, true, vouched);
     }
@@ -397,7 +408,7 @@ impl RaftNode {
         success: bool,
         matched: u64,
     ) {
-        if term != self.term {
+        if term != self.term && !self.bugs.accept_stale_appended {
             return; // a reply from an older term
         }
         let Role::Leader {
@@ -407,6 +418,10 @@ impl RaftNode {
             return;
         };
         let more = if success {
+            if term != self.term && matched > m.get(&from).copied().unwrap_or(0) {
+                // Only reachable with `accept_stale_appended`: say so in the trace.
+                ctx.note(format!("{STALE_NOTE} from term {term}"));
+            }
             let have = m.entry(from).or_default();
             *have = (*have).max(matched);
             next.insert(from, *have + 1);
@@ -506,7 +521,11 @@ impl Node for RaftNode {
     fn on_restart(&mut self, ctx: &mut Ctx<Self>) {
         let durable: Durable = ctx.disk().read_json(STATE).unwrap_or_default();
         self.term = durable.term;
-        self.voted_for = durable.voted_for;
+        self.voted_for = if self.bugs.forget_vote_on_restart {
+            None
+        } else {
+            durable.voted_for
+        };
         self.log = durable.log;
         self.reset_election_timer(ctx);
     }

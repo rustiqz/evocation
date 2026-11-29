@@ -149,6 +149,16 @@ pub(crate) struct Bugs {
     pub apply_uncommitted: bool,
     /// Write state to disk but never fsync it.
     pub skip_fsync: bool,
+    /// On restart, reload term and log but forget whom we voted for.
+    pub forget_vote_on_restart: bool,
+    /// Follower: commit up to `min(leader commit, our last index)` instead of
+    /// the last index the leader vouched for, which can commit stale entries.
+    pub commit_unvouched: bool,
+    /// Leader: act on `Appended` replies from older terms too.
+    pub accept_stale_appended: bool,
+    /// Keep our vote when we adopt a newer term (a liveness bug: we can never
+    /// vote again, so elections may stall forever; safety is unaffected).
+    pub keep_vote_on_new_term: bool,
 }
 
 // ----- the AppSpec front door -----

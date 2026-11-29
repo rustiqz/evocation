@@ -13,6 +13,10 @@ const CORRECT: Bugs = Bugs {
     skip_prev_check: false,
     apply_uncommitted: false,
     skip_fsync: false,
+    forget_vote_on_restart: false,
+    commit_unvouched: false,
+    accept_stale_appended: false,
+    keep_vote_on_new_term: false,
 };
 
 /// Run the generated scenario for `seed` with these bugs, keeping the trace.
@@ -413,6 +417,110 @@ fn state_machine_safety_fires_when_servers_apply_before_commit() {
         ..CORRECT
     };
     assert!(first_violation(bugs, STATE_MACHINE_SAFETY).is_some());
+}
+
+/// Two candidates, n0 and n1, that cannot reach each other, sharing one
+/// voter, n2, which crashes and restarts every 12 ms during the first
+/// elections. n3 can only vote for n0, n4 only for n1. The voters' clocks run
+/// at a quarter of the normal speed, so only n0 and n1 start elections.
+/// A correct n2 votes once per term; one that forgets its vote on restart can
+/// vote for both, and two leaders win the same term.
+fn split_vote(seed: u64) -> Scenario<Request> {
+    let mut scenario = Scenario::new(seed, NODES, Time(2_000_000));
+    let mut fault = |at: u64, fault: Fault| {
+        scenario.faults.push(TimedFault {
+            at: Time(at),
+            fault,
+        })
+    };
+    for (a, b) in [(0, 1), (0, 4), (1, 3)] {
+        for (from, to) in [(a, b), (b, a)] {
+            let (from, to) = (NodeId(from), NodeId(to));
+            fault(
+                1,
+                Fault::CutLink {
+                    from,
+                    to,
+                    duration: Duration::secs(10),
+                },
+            );
+        }
+    }
+    for node in (2..NODES).map(NodeId) {
+        fault(
+            1,
+            Fault::ClockSkew {
+                node,
+                jump_us: 0,
+                rate_ppm: 250_000,
+            },
+        );
+    }
+    for at in (100_000..400_000).step_by(12_000) {
+        let crash = Fault::Crash {
+            node: NodeId(2),
+            down_for: Duration::millis(3),
+        };
+        fault(at, crash);
+    }
+    scenario.faults.sort_by_key(|f| f.at);
+    scenario
+}
+
+#[test]
+fn forgetting_the_vote_on_restart_breaks_election_safety() {
+    let bugs = Bugs {
+        forget_vote_on_restart: true,
+        ..CORRECT
+    };
+    let mut caught = 0;
+    for seed in 0..100 {
+        let correct = check_with(CORRECT, split_vote(seed)).unwrap();
+        assert_eq!(correct, Outcome::Completed, "seed {seed}");
+        let broken = check_with(bugs, split_vote(seed)).unwrap();
+        caught += usize::from(violated(&broken) == Some(ELECTION_SAFETY));
+    }
+    println!("forget_vote_on_restart: election-safety fires on {caught} of 100 seeds");
+    assert!(caught > 0);
+}
+
+#[test]
+fn committing_unvouched_entries_breaks_state_machine_safety() {
+    // Found by hunting the broken server on generated seeds 0..2000 (only this
+    // one fails): a follower behind by more than one batch keeps a stale entry
+    // past the batch it just matched, and commits it on the leader's say-so.
+    let bugs = Bugs {
+        commit_unvouched: true,
+        ..CORRECT
+    };
+    let outcome = report(bugs, 413).outcome;
+    assert_eq!(
+        violated(&outcome),
+        Some(STATE_MACHINE_SAFETY),
+        "{outcome:?}"
+    );
+    assert_eq!(report(CORRECT, 413).outcome, Outcome::Completed);
+}
+
+#[test]
+fn stale_appended_replies_do_reach_a_leader_that_accepts_them() {
+    // The leader below raises match indexes on replies from older terms. That
+    // happens on generated seeds, but no invariant has caught it yet: it only
+    // does harm if the leader's own log was cut back below the stale reply's
+    // index between its two terms, and the reply stayed in flight across
+    // both elections. This test only shows the code path is exercised.
+    let bugs = Bugs {
+        accept_stale_appended: true,
+        ..CORRECT
+    };
+    let reached = (0..200)
+        .filter(|&seed| {
+            report(bugs, seed).trace.entries.iter().any(|e| {
+                matches!(&e.event, Event::Note { text, .. } if text.starts_with(node::STALE_NOTE))
+            })
+        })
+        .count();
+    assert!(reached > 0);
 }
 
 // ----- the correct servers -----
