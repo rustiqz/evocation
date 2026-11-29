@@ -9,6 +9,7 @@
 //!
 //! - [`node`]: one server (election, replication, persistence, the KV map).
 //! - [`invariants`]: the four Raft safety properties, checked after every event.
+//! - [`linearizability`]: the clients' view, checked once at the end of a run.
 //!
 //! Clients are scenario operations sent to a random server. A server that is
 //! not the leader answers `NotLeader`; the client does not retry, so many
@@ -16,13 +17,14 @@
 //! client was told is ever contradicted.
 
 pub mod invariants;
+pub mod linearizability;
 mod node;
 #[cfg(test)]
 mod tests;
 
 use evocation_core::rng::{self, Domain};
 use evocation_core::{
-    AppSpec, ClientId, ClientOp, Failure, NodeId, Outcome, RequestId, RunReport, Scenario,
+    AppSpec, ClientId, ClientOp, Event, Failure, NodeId, Outcome, RequestId, RunReport, Scenario,
     Simulation, Time,
 };
 pub use node::RaftNode;
@@ -282,19 +284,53 @@ fn simulation(bugs: Bugs, scenario: Scenario<Request>) -> Result<Simulation<Raft
     Ok(sim)
 }
 
-fn run_with(bugs: Bugs, scenario: Scenario<Request>) -> Result<RunReport, String> {
-    let mut sim = simulation(bugs, scenario)?;
+/// Run to the end. If the run completed with the invariants intact, check
+/// the client history too. A failure there is reported like an invariant
+/// violation found after the last event, and the caller gets the trace event
+/// to log (`run_with` logs it; `check_with` has no trace to keep).
+fn run_and_check_history(sim: &mut Simulation<RaftNode>) -> (Outcome, Option<Event>) {
     let outcome = sim.run();
-    let trace = sim.into_trace();
-    Ok(RunReport {
+    if outcome != Outcome::Completed {
+        return (outcome, None);
+    }
+    match linearizability::check_history(sim.history()) {
+        Ok(()) => (outcome, None),
+        Err((invariant, message)) => (
+            Outcome::Violation {
+                invariant: invariant.to_string(),
+                event_index: sim.trace().entries.len(),
+                time: sim.now(),
+                message: message.clone(),
+            },
+            Some(Event::Violation {
+                invariant: invariant.to_string(),
+                message,
+            }),
+        ),
+    }
+}
+
+/// Run a built simulation and report it, with its trace.
+fn report_of(mut sim: Simulation<RaftNode>) -> RunReport {
+    let (outcome, violation) = run_and_check_history(&mut sim);
+    let time = sim.now();
+    let mut trace = sim.into_trace();
+    if let Some(event) = violation {
+        trace.entries.push(evocation_core::Entry { time, event });
+    }
+    RunReport {
         outcome,
         trace_hash: trace.hash(),
         trace,
-    })
+    }
+}
+
+fn run_with(bugs: Bugs, scenario: Scenario<Request>) -> Result<RunReport, String> {
+    Ok(report_of(simulation(bugs, scenario)?))
 }
 
 fn check_with(bugs: Bugs, scenario: Scenario<Request>) -> Result<Outcome, String> {
-    Ok(simulation(bugs, scenario)?.run())
+    Ok(run_and_check_history(&mut simulation(bugs, scenario)?).0)
 }
 
 fn parse(scenario_json: &str) -> Result<Scenario<Request>, String> {
@@ -334,7 +370,7 @@ fn shrink(variant: &str, scenario_json: &str) -> Result<String, String> {
 pub fn app() -> AppSpec {
     AppSpec {
         name: "raft-kv",
-        description: "Raft replicated key-value store (get, put, cas) with the four safety invariants",
+        description: "Raft replicated key-value store (get, put, cas) with the four safety invariants and a linearizability check",
         variants: &VARIANTS,
         generate,
         run,

@@ -367,6 +367,28 @@ ops are excluded. The KV history is checked per key to keep the search small. A
 search budget reports `Unknown` rather than hanging. It runs after a simulation
 ends and its failure is reported as invariant `linearizability`.
 
+**Details:**
+- `lin::check(model, history, &mut budget) -> Verdict` (`Linearizable`,
+  `NotLinearizable { longest }`, `Unknown`). Each search step costs one unit
+  per 64 operations (the memo key size), so the budget bounds time and memory.
+  One budget of 2,000,000 covers a run. Keys are checked in order; each gets
+  the remaining budget divided by the keys still to check and returns what it
+  does not use. All keys together use at most 2,000,000, and with `k` keys each
+  gets at least 2,000,000 / `k`, so a key that needs no more is fully checked
+  whatever the others do: a hostile key cannot hide a violation on another.
+  Correct servers on seeds 0..2000 use at most about 40,000 per run; a used-up
+  budget costs about 0.5 s.
+- An operation answered at the same time as another was invoked counts as
+  concurrent with it (this can only accept more histories).
+- The check runs only when the run `Completed` (an invariant violation or
+  `EventLimit` already ends it). Its failure is a `Violation` whose
+  `Event::Violation` is appended as the last trace entry, at the time of the
+  last event. Runs that pass are unchanged, so their traces and hashes are too.
+- `Unknown` is reported as invariant `linearizability-unknown`: not a pass, and
+  a different name, so shrinking never trades a real violation for it.
+- Raft KV: `apply_uncommitted` fails the check with the four invariants off
+  (first on seed 10). No other deliberate bug does on seeds 0..500.
+
 ## 19. Hunt farm (optional, R6.3)
 A script run on the droplet that executes `evocation hunt` over large seed ranges
 and writes a static summary. Nothing else depends on it.
