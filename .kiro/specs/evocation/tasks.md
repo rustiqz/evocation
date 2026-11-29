@@ -88,6 +88,16 @@ Requirements R4.2, design section 18.
       0..10000 clean); `apply_uncommitted` fails it (first on seed 10);
       traces and hashes unchanged (`compare.mjs` agrees)
 
+## Stale reads (Dec 3) - branch `feat/m5-stale-reads`
+Requirements R4.2, design sections 17 and 18.
+- [x] Prune pending operations that cannot change the verdict; same verdict
+      on 100,000 random histories; max work on seeds 0..2000 falls from
+      39,533 to 135
+- [x] Bug flag `stale_reads`, shipped as variant `stale-reads` (`correct`
+      stays the default); caught only by `linearizability` (first on seed
+      53, which shrinks to 2 faults); correct servers still pass seeds
+      0..2000; `correct` traces and hashes unchanged
+
 ## Submit (Dec 3) - branch `feat/release`
 - [ ] README: what, why, live URL, quickstart, architecture, determinism rules,
       known limitations
