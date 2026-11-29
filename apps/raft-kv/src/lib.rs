@@ -191,20 +191,25 @@ const MAX_NODES: u32 = 16;
 const MAX_EVENTS: u64 = 200_000;
 
 /// `correct` first: it is the default.
-const VARIANTS: [&str; 3] = ["correct", STALE_READS, AMNESIA];
+const VARIANTS: [&str; 4] = ["correct", STALE_READS, AMNESIA, LYING_FSYNC];
 const STALE_READS: &str = "stale-reads";
 /// Correct servers, plus faults that wipe a server's disk.
 const AMNESIA: &str = "amnesia";
 /// Amnesia faults added to the normal scenario in variant `amnesia`.
 const AMNESIA_FAULTS: u64 = 6;
+/// Correct servers, plus disks that confirm an fsync without saving.
+const LYING_FSYNC: &str = "lying-fsync";
+/// Lying-disk windows (each with its power cut) in variant `lying-fsync`.
+const LYING_WINDOWS: u64 = 8;
 
 /// A scenario for `seed`: five servers, torn writes, 12 random faults and 100
 /// random client operations over ten seconds.
 ///
 /// Every random draw has its own stream, keyed `(i, k)` in the scenario
 /// domain: fault `i` uses `(i, 0)`, op `i` uses `(i, 1)`, the `Cas` look-back
-/// of op `i` uses `(i, 2)` and Amnesia fault `i` (see [`with_amnesia`]) uses
-/// `(i, 3)`. So no stream is shared and adding one kind of item leaves the
+/// of op `i` uses `(i, 2)`, Amnesia fault `i` (see [`with_amnesia`]) uses
+/// `(i, 3)` and lying-disk window `i` (see [`with_lying_disks`]) uses
+/// `(i, 4)`. So no stream is shared and adding one kind of item leaves the
 /// others unchanged.
 fn generate_scenario(seed: u64) -> Scenario<Request> {
     let mut scenario = Scenario::new(seed, NODES, DEADLINE);
@@ -283,22 +288,52 @@ fn with_amnesia(mut scenario: Scenario<Request>, count: u64) -> Scenario<Request
     scenario
 }
 
+/// Add `count` lying-disk windows to a scenario. Each starts at a random
+/// time on a random node and lasts 10 ms to 2 s; somewhere inside it the
+/// same node loses power (a `Crash`, down for 10 ms to 2 s), the moment
+/// the lie hides. Their own streams (key `(i, 4)`) leave the normal faults
+/// and the ops unchanged.
+fn with_lying_disks(mut scenario: Scenario<Request>, count: u64) -> Scenario<Request> {
+    for i in 0..count {
+        let mut r = rng::stream(scenario.seed, Domain::Scenario, i, 4);
+        let at = rng::between(&mut r, 0, scenario.deadline.0);
+        let node = NodeId(rng::between(&mut r, 0, scenario.nodes as u64 - 1) as u32);
+        let duration = rng::between(&mut r, 10_000, 2_000_000);
+        let crash_after = rng::between(&mut r, 0, duration - 1);
+        let down_for = Duration(rng::between(&mut r, 10_000, 2_000_000));
+        scenario.faults.push(TimedFault {
+            at: Time(at),
+            fault: Fault::LyingDisk {
+                node,
+                duration: Duration(duration),
+            },
+        });
+        scenario.faults.push(TimedFault {
+            at: Time(at + crash_after),
+            fault: Fault::Crash { node, down_for },
+        });
+    }
+    scenario.faults.sort_by_key(|f| f.at); // stable: the window opens before its crash
+    scenario
+}
+
 /// The scenario of a variant for a seed: the plain one, plus Amnesia faults
-/// for variant `amnesia`.
+/// for `amnesia` or lying-disk windows for `lying-fsync`.
 fn scenario_of(variant: &str, seed: u64) -> Scenario<Request> {
     let scenario = generate_scenario(seed);
-    if variant == AMNESIA {
-        with_amnesia(scenario, AMNESIA_FAULTS)
-    } else {
-        scenario
+    match variant {
+        AMNESIA => with_amnesia(scenario, AMNESIA_FAULTS),
+        LYING_FSYNC => with_lying_disks(scenario, LYING_WINDOWS),
+        _ => scenario,
     }
 }
 
 /// The bugs of a variant.
 fn bugs_of(variant: &str) -> Result<Bugs, String> {
     match variant {
-        // `amnesia` runs the correct servers: only the environment is broken.
-        "correct" | AMNESIA => Ok(Bugs::default()),
+        // `amnesia` and `lying-fsync` run the correct servers: only the
+        // environment is broken.
+        "correct" | AMNESIA | LYING_FSYNC => Ok(Bugs::default()),
         STALE_READS => Ok(Bugs {
             stale_reads: true,
             ..Bugs::default()
@@ -311,7 +346,7 @@ fn bugs_of(variant: &str) -> Result<Bugs, String> {
 }
 
 /// `correct` and `stale-reads` get the same scenario for a seed; `amnesia`
-/// gets that scenario plus its Amnesia faults.
+/// and `lying-fsync` get that scenario plus their own extra faults.
 fn generate(variant: &str, seed: u64) -> Result<String, String> {
     bugs_of(variant)?;
     serde_json::to_string(&scenario_of(variant, seed)).map_err(|e| e.to_string())

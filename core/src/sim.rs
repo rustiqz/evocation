@@ -92,6 +92,8 @@ enum Pending<N: Node> {
     RestoreNet {
         generation: u64,
     },
+    /// The end of one `LyingDisk` window.
+    HonestDisk(NodeId),
 }
 
 /// The simulator's bookkeeping for one node.
@@ -374,6 +376,14 @@ impl<N: Node> Simulation<N> {
                     self.set_net(self.scenario.net);
                 }
             }
+            Pending::HonestDisk(node) => {
+                // Windows may overlap: the disk is honest once all have ended.
+                let disk = &mut self.slots[node.0 as usize].disk;
+                disk.lying -= 1;
+                if disk.lying == 0 {
+                    self.log(Event::LyingDiskEnd { node });
+                }
+            }
         }
     }
 
@@ -488,6 +498,7 @@ impl<N: Node> Simulation<N> {
         for entry in std::mem::take(&mut slot.disk.log) {
             self.log(match entry {
                 DiskLog::Fsync => Event::Fsync { node: id },
+                DiskLog::FsyncLied { unsaved } => Event::FsyncLied { node: id, unsaved },
                 DiskLog::Change { op, key, bytes } => Event::DiskChange {
                     node: id,
                     op: op.to_string(),
@@ -586,6 +597,19 @@ impl<N: Node> Simulation<N> {
                     self.slots[node.0 as usize].disk.wipe();
                     self.log(Event::DiskWiped { node });
                     self.queue.push(self.now + down_for, Pending::Restart(node));
+                }
+            }
+            Fault::LyingDisk { node, duration } if exists(node) => {
+                // The window belongs to the disk, so it outlasts a crash
+                // that happens inside it.
+                let slot = &mut self.slots[node.0 as usize];
+                if slot.node.is_some() {
+                    slot.disk.lying += 1;
+                    if slot.disk.lying == 1 {
+                        self.log(Event::LyingDiskStart { node });
+                    }
+                    self.queue
+                        .push(self.now + duration, Pending::HonestDisk(node));
                 }
             }
             Fault::Pause { node, duration } if exists(node) => {

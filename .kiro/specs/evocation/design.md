@@ -60,14 +60,24 @@ keeps shrinking effective.
 discards pending, or applies a prefix in torn mode. `fsync` is synchronous.
 `wipe` (crate-private, used only by the `Amnesia` fault) erases both durable
 data and pending ops: the disk is replaced or its data directory deleted.
+
+**Lying disk.** While a `LyingDisk` window is open (a crate-private counter on
+the disk, so windows may overlap), `fsync` returns as usual but saves nothing:
+the ops stay pending and reads still see them. The trace logs
+`FsyncLied{node, unsaved}` (the number of ops left pending) instead of
+`Fsync`. A crash in the window treats those ops like any pending ops: lost, or
+a seeded prefix kept in torn mode. The first honest `fsync` after the window
+saves everything still pending. The window belongs to the disk, so it goes on
+across a crash and restart inside it (and across an `Amnesia` wipe).
 **Known limitation:** the window of an in-flight asynchronous fsync is not modelled.
 `write_json`/`read_json` are helpers; serialized types must not contain HashMap.
 
 ## 8. Faults
 `Crash{node, down_for}`, `Pause{node, duration}`, `Partition{group, duration}`,
 `ClockSkew{node, jump_us, rate_ppm}`, `SetNet{config, duration}`,
-`Amnesia{node, down_for}`. Each fault carries its own end, so removing one item
-removes the whole fault. Crashing a down node, wiping a down node and pausing a
+`Amnesia{node, down_for}`, `LyingDisk{node, duration}`. Each fault carries its
+own end, so removing one item removes the whole fault. Crashing a down node,
+wiping a down node, opening a lying-disk window on a down node and pausing a
 paused or down node do nothing.
 
 `Amnesia` models a fault Raft assumes never happens: a node comes back with an
@@ -78,6 +88,14 @@ then restarts it after `down_for`. Trace order: the crash's own events first
 messages), then `DiskWiped{node}`. `with_random_faults` never generates
 `Amnesia`, so every generated scenario and trace hash is unchanged by it; an
 app must add it explicitly (section 17).
+
+`LyingDisk` models a disk that confirms an `fsync` without saving the data, as
+Postgres found in 2018 ("fsyncgate"). It breaks the promise that what a node
+saved before answering survives a crash. For `duration`, `fsync` on the node's
+disk lies (section 7). Trace events: `LyingDiskStart{node}` when the disk
+starts lying, `FsyncLied{node, unsaved}` for each lying `fsync`, and
+`LyingDiskEnd{node}` when the last open window on that disk ends. Like
+`Amnesia`, `with_random_faults` never generates it.
 
 ## 9. History
 Invoke time is when the client sends; return time is when the response reaches the
@@ -310,7 +328,7 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
   seeds 0..200 plus 453 for every variant of both apps. It fails on any
   difference in outcome or trace hash, and on any difference in the shrunk
   scenarios for lock-service `buggy` seeds 11 and 453, raft-kv `stale-reads`
-  seed 53 and raft-kv `amnesia` seed 17.
+  seed 53, raft-kv `amnesia` seed 17 and raft-kv `lying-fsync` seed 0.
 - `check.sh` also builds `evocation-web` for `wasm32-unknown-unknown`.
 - GitHub Actions: on pull requests run `check.sh`, build the wasm and run
   `compare.mjs`; on push to `main` do the same and deploy `web/static/` to
@@ -338,8 +356,10 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
 **Parameters:**
 - Variants: `correct` (the default, every bug off), `stale-reads` (the
   `stale_reads` flag, below) and `amnesia` (correct servers, broken
-  environment, below). `correct` and `stale-reads` get the same scenario for
-  a seed; `amnesia` gets that scenario plus 6 `Amnesia` faults.
+  environment, below) and `lying-fsync` (correct servers, lying disks, below).
+  `correct` and `stale-reads` get the same scenario for a seed; `amnesia`
+  gets that scenario plus 6 `Amnesia` faults, `lying-fsync` plus 8 lying-disk
+  windows, each with a crash inside it.
 - Timing: election timeout 150-300 ms (drawn anew each time), heartbeat
   every 50 ms, at most 4 entries per AppendEntries (small on purpose, so a
   follower that is behind catches up over several rounds).
@@ -352,7 +372,8 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
   absence if there were none.
 - Random streams (domain `Scenario`, key `(i, k)`): fault `i` `(i, 0)`, op `i`
   `(i, 1)`, the `Cas` look-back of op `i` `(i, 2)`, `Amnesia` fault `i`
-  `(i, 3)`. No two draws share a stream.
+  `(i, 3)`, lying-disk window `i` and its crash `(i, 4)`. No two draws share
+  a stream.
 - Limits: 1 to 16 nodes, `max_events` at most 200,000.
 
 **Deliberate bugs.** A `Bugs` struct of flags, all off in `correct`, each
@@ -389,6 +410,24 @@ fail `leader-completeness` and one (394) `state-machine-safety`; the first,
 seed 17, shrinks from 18 faults and 100 ops to 7 faults (4 of them `Amnesia`)
 and 6 ops, and still fails `leader-completeness`. Without its `Amnesia`
 faults the shrunk scenario passes.
+
+**`lying-fsync`:** the correct servers, run on the normal scenario for the
+seed plus 8 `LyingDisk` windows (section 8). Each window starts at a random
+time on a random node and lasts 10 ms to 2 s; at a random moment strictly
+inside it, the same node crashes for 10 ms to 2 s (the power cut the lie
+hides). The windows come from their own streams, so the normal faults and the
+ops are the same as for `correct`. The servers do nothing special: they fsync
+before answering, as always, and cannot tell that the fsync lied. After the
+crash a server has lost (or, with torn writes, partly kept) the term, votes
+and entries it wrote during the window, although it already answered as if
+they were saved. An entry the leader counted as committed may then survive on
+fewer than a majority.
+Windows tried on seeds 0..500 (failing seeds, first failing seed): 1, 2, 3
+and 4 (none), 6 (5, 19), 8 (7, 0), 10 (9, 4), 12 (9, 4), 16 (11, 61). All
+failures are `leader-completeness`. With 8, seeds 0, 15, 19, 61, 94, 139 and
+293 fail; seed 0 shrinks from 28 faults and 100 ops to 12 faults (one
+`LyingDisk`) and 1 op, and still fails `leader-completeness`. Without the
+`LyingDisk` fault the shrunk scenario passes.
 
 **Known limit:** clients do not retry or follow `hint`, so most ops are
 answered `NotLeader` (about 73% over seeds 0..10000), about 16% complete and

@@ -235,7 +235,8 @@ fn fault_end(f: &TimedFault) -> Time {
         Fault::Pause { duration, .. }
         | Fault::Partition { duration, .. }
         | Fault::CutLink { duration, .. }
-        | Fault::SetNet { duration, .. } => *duration,
+        | Fault::SetNet { duration, .. }
+        | Fault::LyingDisk { duration, .. } => *duration,
         Fault::ClockSkew { .. } => Duration(0),
     };
     f.at + length
@@ -1064,6 +1065,98 @@ fn shrinking_an_amnesia_failure_keeps_a_wipe_and_the_invariant() {
     assert_eq!(check_with(CORRECT, without).unwrap(), Outcome::Completed);
     println!(
         "amnesia seed 17 shrinks to {} faults and {} ops: {:#?}",
+        small.faults.len(),
+        small.ops.len(),
+        small.faults
+    );
+}
+
+// ----- the lying-fsync variant -----
+
+#[test]
+fn lying_fsync_adds_windows_with_a_crash_inside_and_nothing_else() {
+    for seed in [0, 19, 453] {
+        let plain = generate_scenario(seed);
+        let lying: Scenario<Request> =
+            serde_json::from_str(&generate(LYING_FSYNC, seed).unwrap()).unwrap();
+        assert_eq!(lying.ops, plain.ops);
+        // The extra faults are the windows and their crashes, from stream (i, 4).
+        let extra = with_lying_disks(Scenario::new(seed, NODES, DEADLINE), LYING_WINDOWS);
+        let rest: Vec<_> = lying
+            .faults
+            .iter()
+            .filter(|f| !extra.faults.contains(f))
+            .cloned()
+            .collect();
+        assert_eq!(rest, plain.faults, "seed {seed}");
+        assert_eq!(
+            lying.faults.len(),
+            plain.faults.len() + 2 * LYING_WINDOWS as usize
+        );
+        // Each window has a crash of the same node strictly inside it.
+        for (i, w) in extra.faults.iter().enumerate() {
+            if let Fault::LyingDisk { node, duration } = w.fault {
+                let inside = extra.faults[i + 1..].iter().any(|c| {
+                    matches!(c.fault, Fault::Crash { node: n, .. } if n == node)
+                        && c.at >= w.at
+                        && c.at.0 < w.at.0 + duration.0
+                });
+                assert!(inside, "seed {seed}: {w:?}");
+            }
+        }
+    }
+    // The servers are the correct ones.
+    let json = generate(LYING_FSYNC, 7).unwrap();
+    assert_eq!(
+        run(LYING_FSYNC, &json).unwrap().trace_hash,
+        run_with(CORRECT, parse(&json).unwrap()).unwrap().trace_hash
+    );
+}
+
+/// With variant `lying-fsync`, every failing seed in 0..500 and its invariant.
+fn lying_fsync_failures() -> Vec<(u64, String)> {
+    (0..500)
+        .filter_map(|seed| {
+            let outcome = check(LYING_FSYNC, &generate(LYING_FSYNC, seed).unwrap()).unwrap();
+            match outcome {
+                Outcome::Completed => None,
+                Outcome::Violation { invariant, .. } if invariant != "linearizability-unknown" => {
+                    Some((seed, invariant))
+                }
+                other => panic!("seed {seed}: {other:?}"),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_lying_fsync_breaks_correct_servers_and_the_invariants_notice() {
+    let failures = lying_fsync_failures();
+    println!(
+        "lying-fsync: {} of 500 seeds fail: {failures:?}",
+        failures.len()
+    );
+    // Pinned for this build (LYING_WINDOWS = 8): 7 seeds, all as
+    // leader-completeness, the first on seed 0.
+    let seeds: Vec<u64> = failures.iter().map(|&(seed, _)| seed).collect();
+    assert_eq!(seeds, [0, 15, 19, 61, 94, 139, 293]);
+    assert!(failures.iter().all(|(_, inv)| inv == LEADER_COMPLETENESS));
+}
+
+#[test]
+fn shrinking_a_lying_fsync_failure_keeps_a_lying_disk_and_the_invariant() {
+    let big = scenario_of(LYING_FSYNC, 0);
+    let small = shrink_with(CORRECT, &big).unwrap();
+    let outcome = check_with(CORRECT, small.clone()).unwrap();
+    assert_eq!(violated(&outcome), Some(LEADER_COMPLETENESS));
+    let is_lie = |f: &TimedFault| matches!(f.fault, Fault::LyingDisk { .. });
+    assert!(small.faults.iter().any(is_lie));
+    // The lie is needed: the same crashes on an honest disk do no harm.
+    let mut honest = small.clone();
+    honest.faults.retain(|f| !is_lie(f));
+    assert_eq!(check_with(CORRECT, honest).unwrap(), Outcome::Completed);
+    println!(
+        "lying-fsync seed 0 shrinks to {} faults and {} ops: {:#?}",
         small.faults.len(),
         small.ops.len(),
         small.faults
