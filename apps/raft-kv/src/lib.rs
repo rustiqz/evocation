@@ -137,8 +137,8 @@ pub enum Timer {
 
 // ----- deliberate bugs, for tests -----
 
-/// Each flag breaks one rule of Raft. All are off in the real app; tests turn
-/// them on to prove that the invariants and checks would notice.
+/// Each flag breaks one rule of Raft. All are off in the `correct` variant;
+/// tests turn them on to prove that the invariants and checks would notice.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Bugs {
     /// Grant a vote even after voting for someone else in the same term.
@@ -161,6 +161,11 @@ pub(crate) struct Bugs {
     /// Keep our vote when we adopt a newer term (a liveness bug: we can never
     /// vote again, so elections may stall forever; safety is unaffected).
     pub keep_vote_on_new_term: bool,
+    /// A server that believes it is leader answers a `Get` at once from its
+    /// own applied map, without appending it to the log. The logs stay
+    /// correct, so the four invariants cannot see it; only the clients can.
+    /// Shipped as variant `stale-reads`.
+    pub stale_reads: bool,
 }
 
 // ----- the AppSpec front door -----
@@ -185,7 +190,9 @@ const CAS_LOOKBACK: u64 = 3;
 const MAX_NODES: u32 = 16;
 const MAX_EVENTS: u64 = 200_000;
 
-const VARIANTS: [&str; 1] = ["correct"];
+/// `correct` first: it is the default.
+const VARIANTS: [&str; 2] = ["correct", STALE_READS];
+const STALE_READS: &str = "stale-reads";
 
 /// A scenario for `seed`: five servers, torn writes, 12 random faults and 100
 /// random client operations over ten seconds.
@@ -248,19 +255,24 @@ fn generate_scenario(seed: u64) -> Scenario<Request> {
     scenario
 }
 
-fn check_variant(variant: &str) -> Result<(), String> {
-    if VARIANTS.contains(&variant) {
-        Ok(())
-    } else {
-        Err(format!(
+/// The bugs of a variant.
+fn bugs_of(variant: &str) -> Result<Bugs, String> {
+    match variant {
+        "correct" => Ok(Bugs::default()),
+        STALE_READS => Ok(Bugs {
+            stale_reads: true,
+            ..Bugs::default()
+        }),
+        _ => Err(format!(
             "unknown variant '{variant}' (expected one of: {})",
             VARIANTS.join(", ")
-        ))
+        )),
     }
 }
 
+/// Both variants get the same scenario for a seed.
 fn generate(variant: &str, seed: u64) -> Result<String, String> {
-    check_variant(variant)?;
+    bugs_of(variant)?;
     serde_json::to_string(&generate_scenario(seed)).map_err(|e| e.to_string())
 }
 
@@ -338,13 +350,11 @@ fn parse(scenario_json: &str) -> Result<Scenario<Request>, String> {
 }
 
 fn run(variant: &str, scenario_json: &str) -> Result<RunReport, String> {
-    check_variant(variant)?;
-    run_with(Bugs::default(), parse(scenario_json)?)
+    run_with(bugs_of(variant)?, parse(scenario_json)?)
 }
 
 fn check(variant: &str, scenario_json: &str) -> Result<Outcome, String> {
-    check_variant(variant)?;
-    check_with(Bugs::default(), parse(scenario_json)?)
+    check_with(bugs_of(variant)?, parse(scenario_json)?)
 }
 
 fn shrink_with(bugs: Bugs, scenario: &Scenario<Request>) -> Result<Scenario<Request>, String> {
@@ -362,8 +372,7 @@ fn shrink_with(bugs: Bugs, scenario: &Scenario<Request>) -> Result<Scenario<Requ
 }
 
 fn shrink(variant: &str, scenario_json: &str) -> Result<String, String> {
-    check_variant(variant)?;
-    let small = shrink_with(Bugs::default(), &parse(scenario_json)?)?;
+    let small = shrink_with(bugs_of(variant)?, &parse(scenario_json)?)?;
     serde_json::to_string(&small).map_err(|e| e.to_string())
 }
 

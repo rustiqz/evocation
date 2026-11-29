@@ -557,12 +557,23 @@ impl Node for RaftNode {
         self.finish(ctx);
     }
 
-    /// A leader appends the command and answers once it is applied. Anyone
+    /// A leader appends the command and answers once it is applied (with
+    /// `stale_reads`, a `Get` is answered at once instead). Anyone
     /// else answers `NotLeader` at once, and only then: the command was not
     /// appended, so the client may safely try elsewhere.
     fn on_request(&mut self, ctx: &mut Ctx<Self>, id: RequestId, request: Request) {
         if !self.is_leader() {
             ctx.respond(id, Response::NotLeader { hint: self.leader });
+            return;
+        }
+        if self.bugs.stale_reads
+            && let Request::Get { key } = &request
+        {
+            // The shortcut: answer from our own map without asking anyone. A
+            // leader that was deposed without hearing of it, or a new leader
+            // that has not yet applied its predecessor's last writes, answers
+            // with an old value.
+            ctx.respond(id, Response::Value(self.kv.get(key).cloned()));
             return;
         }
         let index = self.append(Command::Client { id, request });

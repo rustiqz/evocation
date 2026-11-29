@@ -17,6 +17,7 @@ const CORRECT: Bugs = Bugs {
     commit_unvouched: false,
     accept_stale_appended: false,
     keep_vote_on_new_term: false,
+    stale_reads: false,
 };
 
 /// Run the generated scenario for `seed` with these bugs, keeping the trace.
@@ -905,5 +906,78 @@ fn print_checker_time_per_seed() {
     println!(
         "checker time over seeds 0..2000: mean {} us, max {max} us (seed {max_seed})",
         total / 2000
+    );
+}
+
+// ----- the stale-reads variant -----
+
+/// With `stale_reads`, the first seed in 0..500 that fails, and its outcome.
+/// Runs through the app's own front door, `check("stale-reads", ...)`.
+fn first_stale_read() -> (u64, Outcome) {
+    let mut first = None;
+    for seed in 0..500 {
+        let outcome = check(STALE_READS, &generate(STALE_READS, seed).unwrap()).unwrap();
+        // The logs stay correct, so no Raft invariant may ever fire, and the
+        // checker must always reach a verdict.
+        assert!(
+            matches!(
+                violated(&outcome),
+                None | Some(linearizability::LINEARIZABILITY)
+            ),
+            "seed {seed}: {outcome:?}"
+        );
+        if first.is_none() && outcome != Outcome::Completed {
+            first = Some((seed, outcome));
+        }
+    }
+    first.expect("some seed in 0..500 shows a stale read")
+}
+
+#[test]
+fn stale_reads_are_caught_by_linearizability_and_no_raft_invariant() {
+    let (seed, outcome) = first_stale_read();
+    let Outcome::Violation { message, .. } = &outcome else {
+        unreachable!()
+    };
+    println!("stale-reads: first failing seed {seed}: {message}");
+    // The operations that could not be fitted in include a Get that
+    // returned a value.
+    let stuck = message.split("none of these fits").nth(1).unwrap();
+    assert!(
+        stuck.contains(" get from ") && stuck.contains("Value("),
+        "{message}"
+    );
+}
+
+#[test]
+fn shrinking_a_stale_read_keeps_linearizability() {
+    let (seed, _) = first_stale_read();
+    let bugs = Bugs {
+        stale_reads: true,
+        ..CORRECT
+    };
+    let big = generate_scenario(seed);
+    let small = shrink_with(bugs, &big).unwrap();
+    assert!(small.faults.len() <= big.faults.len());
+    assert!(small.ops.len() <= big.ops.len());
+    let outcome = check_with(bugs, small.clone()).unwrap();
+    assert_eq!(violated(&outcome), Some(linearizability::LINEARIZABILITY));
+    println!(
+        "stale-reads seed {seed} shrinks to {} faults and {} ops: {outcome:?}",
+        small.faults.len(),
+        small.ops.len()
+    );
+}
+
+#[test]
+fn the_correct_variant_is_still_the_default_and_unchanged() {
+    assert_eq!(VARIANTS[0], "correct");
+    // Both variants get the same scenario for a seed.
+    assert_eq!(generate("correct", 53), generate(STALE_READS, 53));
+    // `correct` runs with every bug off.
+    let json = generate("correct", 7).unwrap();
+    assert_eq!(
+        run("correct", &json).unwrap().trace_hash,
+        report(CORRECT, 7).trace_hash
     );
 }
