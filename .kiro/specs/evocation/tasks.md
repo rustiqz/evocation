@@ -69,6 +69,12 @@ Requirements R4.1, design section 17.
 - [x] KV `get/put/cas`, client workload, `describe()`
 - [x] Four safety invariants; `app()` added to CLI and web
 - [x] Hunt seeds 0..10000 clean (fix bugs until it is)
+- [x] Liveness: after the faults end plus 4 s, one leader and identical,
+      fully applied logs (200 seeds)
+- [x] More deliberate bugs, each with a test: `forget_vote_on_restart`,
+      `commit_unvouched`, `accept_stale_appended` (path reached, not caught
+      by an invariant yet), `keep_vote_on_new_term`
+- [x] Batches of 4 entries; `Cas` expects a recent value of its key
 
 ## Checker (Dec 3) - branch `feat/linearizability`
 Requirements R4.2, design section 18.

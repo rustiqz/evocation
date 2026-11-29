@@ -317,9 +317,36 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
   `Response`: `Value`, `Ok`, `CasFailed`, `NotLeader{hint}`.
 - `NotLeader` is sent only if the operation was **not** appended. If the outcome
   is unknown, send nothing (the operation stays pending).
-- Invariants: election safety (at most one leader per term, remembered across the
-  run), log matching, leader completeness, state-machine safety.
+- Invariants: election safety, log matching, leader completeness, state-machine
+  safety. Each remembers what it saw (a leader per term, entries seen committed
+  or applied), so a crash cannot erase the evidence.
 - The scenario has random client ops over a few keys.
+
+**Parameters:**
+- One variant, `correct`.
+- Timing: election timeout 150-300 ms (drawn anew each time), heartbeat
+  every 50 ms, at most 4 entries per AppendEntries (small on purpose, so a
+  follower that is behind catches up over several rounds).
+- Persistence: term, vote and log are one disk record, written and fsynced
+  at the end of any handler that changed them.
+- Scenario: 5 nodes, 10 s, torn writes, the 12 random faults of section 8, and
+  100 client ops from 4 clients over keys `a`, `b`, `c`, each sent to a random
+  node. Ops are a third each `Get`, `Put` and `Cas`. A `Cas` expects one of the
+  3 most recent values written to its key before it (in time order), or
+  absence if there were none.
+- Limits: 1 to 16 nodes, `max_events` at most 200,000.
+
+**Deliberate bugs (tests only).** A `Bugs` struct of flags, all off in the
+app, each breaking one rule so tests can show the checks are not vacuous:
+`vote_twice`, `skip_vote_log_check`, `skip_prev_check`, `apply_uncommitted`,
+`skip_fsync`, `forget_vote_on_restart`, `commit_unvouched` (a follower commits
+past the last index the leader vouched for), `accept_stale_appended` (a leader
+acts on replies from older terms) and `keep_vote_on_new_term` (a liveness bug,
+caught by a convergence test rather than an invariant).
+
+**Known limit:** clients do not retry or follow `hint`, so most ops are
+answered `NotLeader` (about 73% over seeds 0..10000), about 16% complete and
+the rest stay pending. Safety is still checked on every op that completes.
 
 ## 18. Linearizability checker (R4.2)
 `core/src/lin.rs`: Wing & Gong search with memoization on (set of linearized
