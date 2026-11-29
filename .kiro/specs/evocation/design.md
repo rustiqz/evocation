@@ -356,8 +356,9 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
 **Parameters:**
 - Variants: `correct` (the default, every bug off), `stale-reads` (the
   `stale_reads` flag, below) and `amnesia` (correct servers, broken
-  environment, below) and `lying-fsync` (correct servers, lying disks, below).
-  `correct` and `stale-reads` get the same scenario for a seed; `amnesia`
+  environment, below), `lying-fsync` (correct servers, lying disks, below)
+  and `figure-8` (the `commit_old_terms_by_count` flag, below). `correct`,
+  `stale-reads` and `figure-8` get the same scenario for a seed; `amnesia`
   gets that scenario plus 6 `Amnesia` faults, `lying-fsync` plus 8 lying-disk
   windows, each with a crash inside it.
 - Timing: election timeout 150-300 ms (drawn anew each time), heartbeat
@@ -382,9 +383,10 @@ breaking one rule so tests can show the checks are not vacuous:
 `skip_fsync`, `forget_vote_on_restart`, `commit_unvouched` (a follower commits
 past the last index the leader vouched for), `accept_stale_appended` (a leader
 acts on replies from older terms), `keep_vote_on_new_term` (a liveness bug,
-caught by a convergence test rather than an invariant) and `stale_reads`.
-Only `stale_reads` is shipped, as variant `stale-reads`; the others are for
-tests only.
+caught by a convergence test rather than an invariant), `stale_reads` and
+`commit_old_terms_by_count`. `stale_reads` is shipped as variant
+`stale-reads` and `commit_old_terms_by_count` as variant `figure-8`; the
+others are for tests only.
 
 **`stale_reads`:** a server that believes it is leader answers a `Get` at once
 from its own applied map, without appending it to the log. A leader that was
@@ -428,6 +430,38 @@ failures are `leader-completeness`. With 8, seeds 0, 15, 19, 61, 94, 139 and
 293 fail; seed 0 shrinks from 28 faults and 100 ops to 12 faults (one
 `LyingDisk`) and 1 op, and still fails `leader-completeness`. Without the
 `LyingDisk` fault the shrunk scenario passes.
+
+**`commit_old_terms_by_count`:** in `advance_commit`, a leader commits the
+highest index stored on a majority even if that entry is from an older term.
+This is the mistake shown in Figure 8 of the Raft paper (section 5.4.2). A
+later leader whose log lacks the entry can still win and overwrite it.
+
+**Hand-built scenarios** (`apps/raft-kv/scenarios/`, with a README). Some
+bugs need an order of events so precise that random seeds never produce it.
+These files write the schedule down with exact times: crashes, pauses,
+partitions, link cuts and slow clocks. The network delay is fixed at 10 ms,
+with no drops or duplicates. Each file has a `comment` field (ignored by the
+simulator) that explains it step by step. Each file fails with its bug and
+passes on `correct` (tests in `tests.rs`):
+- `figure-8.json`: variant `figure-8` fails `leader-completeness` at 1.149 s.
+  The hard part is that a new leader appends a no-op of its own term, which
+  normally travels with the old entries. Four old entries fill one batch
+  (`MAX_BATCH`), so the no-op travels in a second message. The old entry
+  reaches a majority and is committed by counting; the leader then crashes
+  and its links are cut before the no-op arrives. `evocation hunt --variant
+  figure-8 --seeds 0..10000` finds no failure, although the flag changes the
+  run (the trace hash differs from `correct`) on 444 of those seeds.
+- `stale-appended.json`: `accept_stale_appended` fails `leader-completeness`.
+  A paused follower holds the leader's old-term AppendEntries. The leader's
+  log is cut back and it is re-elected. Then the follower's stale success
+  reply makes the leader count it as storing the new no-op, so the no-op is
+  committed with two real copies.
+- `commit-unvouched.json`: `commit_unvouched` fails `state-machine-safety`.
+  A paused follower with stale entries rejects 9 held AppendEntries at once.
+  The leader backs up one index per rejection, to index 1, and a short link
+  cut drops the retries that would repair the follower's log. The next
+  heartbeat vouches only for entries 1 to 4, and the buggy follower commits
+  and applies its stale entry 6.
 
 **Known limit:** clients do not retry or follow `hint`, so most ops are
 answered `NotLeader` (about 73% over seeds 0..10000), about 16% complete and

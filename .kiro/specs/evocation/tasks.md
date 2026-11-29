@@ -134,6 +134,22 @@ Requirements R1.6 and R4.1, design sections 7, 8 and 17.
       trace hashes of every existing variant unchanged on seeds 0..200 plus 453
 - [x] R1.6 lists the lying disk
 
+## Rare scenarios (branch feat/rare-scenarios)
+Requirements R4.1 and R4.2, design section 17.
+- [x] Bug flag `commit_old_terms_by_count` (advance_commit drops the
+      current-term check), shipped as variant `figure-8`
+- [x] `scenarios/figure-8.json`: the paper's Figure 8 by hand; `figure-8`
+      fails `leader-completeness`, `correct` passes; hunt over seeds 0..10000
+      finds nothing
+- [x] `scenarios/stale-appended.json` (`accept_stale_appended`,
+      `leader-completeness`) and `scenarios/commit-unvouched.json`
+      (`commit_unvouched`, `state-machine-safety`); both pass on `correct`
+- [x] Tests: each file loads, fails with its bug on the expected invariant
+      and passes on `correct`; step-by-step `comment` field in each file
+      and a README
+- [x] `compare.mjs` runs `figure-8`; CLI outcomes and trace hashes of every
+      existing variant unchanged on seeds 0..200 plus 453
+
 ## Submit (Dec 3) - branch `feat/release`
 - [ ] README: what, why, live URL, quickstart, architecture, determinism rules,
       known limitations
