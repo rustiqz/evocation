@@ -8,6 +8,7 @@ pub mod app;
 pub mod disk;
 pub mod id;
 pub mod invariant;
+pub mod lin;
 pub mod net;
 pub mod node;
 pub mod queue;
