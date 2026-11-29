@@ -1,0 +1,36 @@
+{
+  "comment": [
+    "A follower that commits past what the leader vouched for (bug flag commit_unvouched, tests only).",
+    "With the flag: state-machine-safety at 1.767 s; correct passes.",
+    "Every message takes exactly 10 ms.",
+    "1. 0.191 s: n0 wins term 1. Puts to n0 at 0.22-0.25 s: indexes 1-5 (term 1) are committed everywhere.",
+    "2. 0.300 s: partition {n0, n1} | {n2, n3, n4}. Puts to n0 at 0.31 and 0.32 s: indexes 6-7 (term 1) reach only n1. They will be stale.",
+    "3. 0.501 s: n4 wins term 2; its no-op at index 6 (term 2) is committed with n2 and n3. Puts to n4 at 0.55 and 0.56 s: indexes 7-8 (term 2).",
+    "4. 0.990 s: n4 crashes and n1 is paused until 1.700 s. 1.000 s: the partition heals. 1.257 s: n3 wins term 4 (votes from n0, n2); it will next send n1 index 9.",
+    "5. While n1 is paused, 9 AppendEntries from n3 (prev index 8) pile up. 1.700 s: n1 rejects them all (its log ends at 7), and each rejection makes n3 back up one index: n1's next index falls from 9 to 1.",
+    "6. 1.712-1.722 s: the link n3->n1 is cut, so the retries sent while backing up (one of them would repair n1's log) are lost.",
+    "7. 1.767 s: n3's heartbeat carries prev index 0, entries 1-4 and commit 9. n1 matches them and may trust its log only up to 4, but the buggy follower commits up to its own last index 7 and applies its stale index 6: state-machine-safety (n3 applied its term-2 no-op there). A correct follower commits up to 4 and is repaired next."
+  ],
+  "seed": 0,
+  "nodes": 5,
+  "deadline": 2500000,
+  "max_events": 100000,
+  "net": {"delay_min": 10000, "delay_max": 10000, "drop_ppm": 0, "dup_ppm": 0},
+  "torn_writes": false,
+  "faults": [
+    {"at": 300000, "fault": {"Partition": {"group": [0, 1], "duration": 700000}}},
+    {"at": 990000, "fault": {"Crash": {"node": 4, "down_for": 3000000}}},
+    {"at": 990000, "fault": {"Pause": {"node": 1, "duration": 710000}}},
+    {"at": 1712000, "fault": {"CutLink": {"from": 3, "to": 1, "duration": 10000}}}
+  ],
+  "ops": [
+    {"at": 220000, "client": 0, "node": 0, "request": {"Put": {"key": "x", "value": "v1"}}},
+    {"at": 230000, "client": 0, "node": 0, "request": {"Put": {"key": "x", "value": "v2"}}},
+    {"at": 240000, "client": 0, "node": 0, "request": {"Put": {"key": "x", "value": "v3"}}},
+    {"at": 250000, "client": 0, "node": 0, "request": {"Put": {"key": "x", "value": "v4"}}},
+    {"at": 310000, "client": 0, "node": 0, "request": {"Put": {"key": "x", "value": "stale1"}}},
+    {"at": 320000, "client": 0, "node": 0, "request": {"Put": {"key": "x", "value": "stale2"}}},
+    {"at": 550000, "client": 0, "node": 4, "request": {"Put": {"key": "x", "value": "w1"}}},
+    {"at": 560000, "client": 0, "node": 4, "request": {"Put": {"key": "x", "value": "w2"}}}
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "comment": [
+    "A leader that acts on Appended replies from an older term (bug flag accept_stale_appended, tests only).",
+    "With the flag: leader-completeness at 2.115 s; correct passes.",
+    "Every message takes exactly 10 ms. n2, n3 and n4 run slow clocks (timers 4x longer), so n0 and n1 win the elections below.",
+    "1. 0.191 s: n0 wins term 1; its no-op (index 1) is committed everywhere.",
+    "2. 0.300 s: partition {n0, n1} | {n2, n3, n4}. 0.305 s: n1 is paused until 1.940 s; messages to it are held.",
+    "3. Puts to n0 at 0.31 and 0.32 s: indexes 2-3 (term 1). The AppendEntries carrying them wait in n1's held queue.",
+    "4. 0.919 s: n3 wins term 2 (votes from n2, n4) and commits its no-op at index 2 (term 2).",
+    "5. 1.600 s: the partition heals. n3 replaces n0's indexes 2-3, so n0's log is [1, 2 (term 2)].",
+    "6. 1.912 s: the links n0->n1, n0->n3, n0->n4 are cut. 1.917 s: n0 wins term 3 (votes from n2, n3, n4); only n2 receives its no-op at index 3 (term 3).",
+    "7. 1.940 s: n1 resumes and handles its held messages in order. The term-1 AppendEntries come first, so it replies 'success, matched 3' in term 1.",
+    "8. 1.950 s: the buggy leader n0 takes those stale replies as proof that n1 holds index 3 and commits it, although only n0 and n2 store it. A correct leader ignores them.",
+    "9. 1.955 s: n0 crashes. 2.115 s: n1 wins term 4 with votes from n3 and n4 (logs ending at index 2, term 2). It lacks the committed index 3: leader-completeness."
+  ],
+  "seed": 0,
+  "nodes": 5,
+  "deadline": 3000000,
+  "max_events": 100000,
+  "net": {"delay_min": 10000, "delay_max": 10000, "drop_ppm": 0, "dup_ppm": 0},
+  "torn_writes": false,
+  "faults": [
+    {"at": 1, "fault": {"ClockSkew": {"node": 2, "jump_us": 0, "rate_ppm": 250000}}},
+    {"at": 1, "fault": {"ClockSkew": {"node": 3, "jump_us": 0, "rate_ppm": 250000}}},
+    {"at": 1, "fault": {"ClockSkew": {"node": 4, "jump_us": 0, "rate_ppm": 250000}}},
+    {"at": 300000, "fault": {"Partition": {"group": [0, 1], "duration": 1300000}}},
+    {"at": 305000, "fault": {"Pause": {"node": 1, "duration": 1635000}}},
+    {"at": 1912000, "fault": {"CutLink": {"from": 0, "to": 1, "duration": 1000000}}},
+    {"at": 1912000, "fault": {"CutLink": {"from": 0, "to": 3, "duration": 1000000}}},
+    {"at": 1912000, "fault": {"CutLink": {"from": 0, "to": 4, "duration": 1000000}}},
+    {"at": 1955000, "fault": {"Crash": {"node": 0, "down_for": 1000000}}}
+  ],
+  "ops": [
+    {"at": 310000, "client": 0, "node": 0, "request": {"Put": {"key": "x", "value": "v1"}}},
+    {"at": 320000, "client": 0, "node": 0, "request": {"Put": {"key": "x", "value": "v2"}}}
+  ]
+}

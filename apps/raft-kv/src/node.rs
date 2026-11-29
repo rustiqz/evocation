@@ -442,14 +442,15 @@ impl RaftNode {
 
     /// Leader: commit the highest index stored on a majority, but only if that
     /// entry is from the current term (5.4.2: counting replicas is not enough
-    /// for entries of older terms).
+    /// for entries of older terms; the paper's Figure 8 shows why).
+    /// `commit_old_terms_by_count` drops that check.
     fn advance_commit(&mut self, ctx: &mut Ctx<Self>) {
         let Role::Leader { matched, .. } = &self.role else {
             return;
         };
         let majority = self.majority();
         for n in (self.commit + 1..=self.last_index()).rev() {
-            if self.term_at(n) != self.term {
+            if self.term_at(n) != self.term && !self.bugs.commit_old_terms_by_count {
                 break; // older entries cannot be committed by counting
             }
             let stored = 1 + matched.values().filter(|&&m| m >= n).count();
