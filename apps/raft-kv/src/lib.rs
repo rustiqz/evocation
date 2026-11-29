@@ -1,1 +1,310 @@
 //! Raft replicated key-value store (milestone M4).
+//!
+//! Five servers keep a replicated log of client commands. One of them is the
+//! **leader**: it accepts commands, appends them to its log and copies them to
+//! the others. Once a majority has stored an entry of the leader's current
+//! term, the entry is **committed** and every server applies it, in log order,
+//! to its own key-value map. If the leader goes quiet, a follower's election
+//! timer fires and it asks the others to vote for it in a new **term**.
+//!
+//! - [`node`]: one server (election, replication, persistence, the KV map).
+//! - [`invariants`]: the four Raft safety properties, checked after every event.
+//!
+//! Clients are scenario operations sent to a random server. A server that is
+//! not the leader answers `NotLeader`; the client does not retry, so many
+//! operations end that way. That is fine: what matters is that nothing a
+//! client was told is ever contradicted.
+
+pub mod invariants;
+mod node;
+#[cfg(test)]
+mod tests;
+
+use evocation_core::rng::{self, Domain};
+use evocation_core::{
+    AppSpec, ClientId, ClientOp, Failure, NodeId, Outcome, RequestId, RunReport, Scenario,
+    Simulation, Time,
+};
+pub use node::RaftNode;
+use serde::{Deserialize, Serialize};
+
+// ----- what travels over the network -----
+
+/// A client command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Request {
+    Get {
+        key: String,
+    },
+    Put {
+        key: String,
+        value: String,
+    },
+    /// Set `key` to `new` only if its current value is `expected`
+    /// (`None`: the key must be absent).
+    Cas {
+        key: String,
+        expected: Option<String>,
+        new: String,
+    },
+}
+
+/// The answer to a client command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Response {
+    /// The value read by a `Get` (`None`: the key is absent).
+    Value(Option<String>),
+    /// A `Put`, or a `Cas` that matched.
+    Ok,
+    /// A `Cas` that did not match, with the value it found.
+    CasFailed { current: Option<String> },
+    /// This server is not the leader and did **not** append the command.
+    /// `hint` is the leader it last heard from, if any.
+    NotLeader { hint: Option<NodeId> },
+}
+
+/// What a log entry asks the state machine to do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Command {
+    /// Appended by every new leader, so it can commit entries of its own term.
+    Noop,
+    Client {
+        id: RequestId,
+        request: Request,
+    },
+}
+
+/// One log entry. Log indexes start at 1; index `i` is `log[i - 1]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// The term of the leader that created it.
+    pub term: u64,
+    pub command: Command,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Msg {
+    /// Candidate to all: vote for me in `term`. `last_index` and `last_term`
+    /// describe its log, so voters can refuse a candidate that is behind.
+    RequestVote {
+        term: u64,
+        last_index: u64,
+        last_term: u64,
+    },
+    Vote {
+        term: u64,
+        granted: bool,
+    },
+    /// Leader to follower: entries after `prev_index`, which must hold an entry
+    /// of `prev_term`. Empty `entries` is a heartbeat.
+    AppendEntries {
+        term: u64,
+        prev_index: u64,
+        prev_term: u64,
+        entries: Vec<Entry>,
+        commit: u64,
+    },
+    /// Follower to leader. On success, `matched` is the last index the
+    /// follower now holds in agreement with the leader.
+    Appended {
+        term: u64,
+        success: bool,
+        matched: u64,
+    },
+}
+
+impl Msg {
+    fn term(&self) -> u64 {
+        match *self {
+            Msg::RequestVote { term, .. }
+            | Msg::Vote { term, .. }
+            | Msg::AppendEntries { term, .. }
+            | Msg::Appended { term, .. } => term,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Timer {
+    /// No word from a leader: start an election.
+    Election,
+    /// Leader: time to send heartbeats (and any missing entries).
+    Heartbeat,
+}
+
+// ----- deliberate bugs, for tests -----
+
+/// Each flag breaks one rule of Raft. All are off in the real app; tests turn
+/// them on to prove that the invariants and checks would notice.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Bugs {
+    /// Grant a vote even after voting for someone else in the same term.
+    pub vote_twice: bool,
+    /// Grant a vote without checking that the candidate's log is up to date.
+    pub skip_vote_log_check: bool,
+    /// Accept entries without checking the entry at `prev_index`.
+    pub skip_prev_check: bool,
+    /// Apply entries to the KV map as soon as they arrive, before commit.
+    pub apply_uncommitted: bool,
+    /// Write state to disk but never fsync it.
+    pub skip_fsync: bool,
+}
+
+// ----- the AppSpec front door -----
+
+/// Five servers: a majority survives two failures.
+const NODES: u32 = 5;
+/// Ten seconds of virtual time per run.
+const DEADLINE: Time = Time(10_000_000);
+/// Random faults per scenario (same generator as the lock service).
+const FAULTS: u32 = 12;
+/// Random client operations per scenario.
+const OPS: u64 = 100;
+/// Clients issuing them.
+const CLIENTS: u64 = 4;
+/// A few keys, so operations collide.
+const KEYS: [&str; 3] = ["a", "b", "c"];
+
+/// Limits that keep hostile scenario files cheap.
+const MAX_NODES: u32 = 16;
+const MAX_EVENTS: u64 = 200_000;
+
+const VARIANTS: [&str; 1] = ["correct"];
+
+/// A scenario for `seed`: five servers, torn writes, 12 random faults and 100
+/// random client operations over ten seconds.
+fn generate_scenario(seed: u64) -> Scenario<Request> {
+    let mut scenario = Scenario::new(seed, NODES, DEADLINE);
+    scenario.torn_writes = true;
+    let mut scenario = scenario.with_random_faults(FAULTS);
+    for i in 0..OPS {
+        // Key `(i, 1)`: fault `i` uses `(i, 0)`, so the streams never collide.
+        let mut r = rng::stream(seed, Domain::Scenario, i, 1);
+        let at = Time(rng::between(&mut r, 0, DEADLINE.0));
+        let client = ClientId(rng::between(&mut r, 0, CLIENTS - 1) as u32);
+        let node = NodeId(rng::between(&mut r, 0, NODES as u64 - 1) as u32);
+        let key = KEYS[rng::between(&mut r, 0, KEYS.len() as u64 - 1) as usize].to_string();
+        let value = format!("v{i}");
+        let request = match rng::between(&mut r, 0, 2) {
+            0 => Request::Get { key },
+            1 => Request::Put { key, value },
+            _ => {
+                // Expect absence or some earlier value, so some CAS succeed.
+                let expected = match rng::between(&mut r, 0, i) {
+                    0 => None,
+                    j => Some(format!("v{}", j - 1)),
+                };
+                Request::Cas {
+                    key,
+                    expected,
+                    new: value,
+                }
+            }
+        };
+        scenario.ops.push(ClientOp {
+            at,
+            client,
+            node,
+            request,
+        });
+    }
+    scenario.ops.sort_by_key(|op| op.at); // stable: ties keep generation order
+    scenario
+}
+
+fn check_variant(variant: &str) -> Result<(), String> {
+    if VARIANTS.contains(&variant) {
+        Ok(())
+    } else {
+        Err(format!(
+            "unknown variant '{variant}' (expected one of: {})",
+            VARIANTS.join(", ")
+        ))
+    }
+}
+
+fn generate(variant: &str, seed: u64) -> Result<String, String> {
+    check_variant(variant)?;
+    serde_json::to_string(&generate_scenario(seed)).map_err(|e| e.to_string())
+}
+
+/// Build the cluster with its four invariants. Rejects scenarios it cannot
+/// run, so that no scenario JSON can cause a panic.
+fn simulation(bugs: Bugs, scenario: Scenario<Request>) -> Result<Simulation<RaftNode>, String> {
+    if !(1..=MAX_NODES).contains(&scenario.nodes) {
+        return Err(format!(
+            "raft-kv needs 1 to {MAX_NODES} nodes, got {}",
+            scenario.nodes
+        ));
+    }
+    if scenario.max_events > MAX_EVENTS {
+        return Err(format!(
+            "max_events {} is above the limit of {MAX_EVENTS}",
+            scenario.max_events
+        ));
+    }
+    let mut sim = Simulation::new(scenario, move |id, peers| RaftNode::new(id, peers, bugs));
+    invariants::add_all(&mut sim);
+    Ok(sim)
+}
+
+fn run_with(bugs: Bugs, scenario: Scenario<Request>) -> Result<RunReport, String> {
+    let mut sim = simulation(bugs, scenario)?;
+    let outcome = sim.run();
+    let trace = sim.into_trace();
+    Ok(RunReport {
+        outcome,
+        trace_hash: trace.hash(),
+        trace,
+    })
+}
+
+fn check_with(bugs: Bugs, scenario: Scenario<Request>) -> Result<Outcome, String> {
+    Ok(simulation(bugs, scenario)?.run())
+}
+
+fn parse(scenario_json: &str) -> Result<Scenario<Request>, String> {
+    serde_json::from_str(scenario_json).map_err(|e| format!("bad scenario: {e}"))
+}
+
+fn run(variant: &str, scenario_json: &str) -> Result<RunReport, String> {
+    check_variant(variant)?;
+    run_with(Bugs::default(), parse(scenario_json)?)
+}
+
+fn check(variant: &str, scenario_json: &str) -> Result<Outcome, String> {
+    check_variant(variant)?;
+    check_with(Bugs::default(), parse(scenario_json)?)
+}
+
+fn shrink_with(bugs: Bugs, scenario: &Scenario<Request>) -> Result<Scenario<Request>, String> {
+    let outcome = check_with(bugs, scenario.clone())?;
+    if Failure::of(&outcome).is_none() {
+        return Err(format!(
+            "the scenario does not fail an invariant (outcome: {outcome:?}), so there is nothing to shrink"
+        ));
+    }
+    // Shrinking only deletes faults and ops and lowers the deadline, so every
+    // candidate is as valid as the input.
+    evocation_core::shrink(scenario, |candidate| {
+        Failure::of(&check_with(bugs, candidate.clone()).ok()?)
+    })
+}
+
+fn shrink(variant: &str, scenario_json: &str) -> Result<String, String> {
+    check_variant(variant)?;
+    let small = shrink_with(Bugs::default(), &parse(scenario_json)?)?;
+    serde_json::to_string(&small).map_err(|e| e.to_string())
+}
+
+pub fn app() -> AppSpec {
+    AppSpec {
+        name: "raft-kv",
+        description: "Raft replicated key-value store (get, put, cas) with the four safety invariants",
+        variants: &VARIANTS,
+        generate,
+        run,
+        check,
+        shrink,
+    }
+}
