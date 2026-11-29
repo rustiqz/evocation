@@ -2,7 +2,7 @@
 
 use evocation_core::{Event, Outcome, Trace};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const PINNED_SEED: &str = "453"; // the lock service's pinned failing seed
 
@@ -24,6 +24,26 @@ fn evocation(args: &[&str]) -> Run {
     };
     assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
     run
+}
+
+/// Run with stdout sent to `stdout` (not captured); returns code and stderr.
+fn evocation_to(args: &[&str], stdout: impl Into<Stdio>) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_evocation"))
+        .args(args)
+        .stdout(stdout)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("the binary runs");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    (out.status.code().expect("exited normally"), stderr)
+}
+
+/// A pipe whose reading end is already closed, like `| head` after it quit.
+fn closed_pipe() -> std::io::PipeWriter {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer
 }
 
 /// A fresh path in Cargo's scratch directory for integration tests.
@@ -210,6 +230,14 @@ fn shrink_writes_a_scenario_that_replays_to_the_violation() {
         "{}",
         r.stdout
     );
+    // The summary: twelve faults down to one, no ops, and the run now ends at
+    // the violation (1.130102 s) instead of after 10 s.
+    assert_eq!(line_starting(&r.stdout, "faults:"), "faults:   12 -> 1");
+    assert_eq!(line_starting(&r.stdout, "ops:"), "ops:      0 -> 0");
+    assert_eq!(
+        line_starting(&r.stdout, "deadline:"),
+        "deadline: 10.000000 s -> 1.130102 s"
+    );
 
     let replay = evocation(&[
         "replay",
@@ -297,6 +325,8 @@ fn usage_and_input_errors_exit_with_2() {
         &["hunt", "--app", "lock-service", "--seeds", "5..5"],
         &["hunt", "--app", "lock-service", "--seeds", "x..9"],
         &["hunt", "--app", "lock-service", "--jobs", "0"],
+        &["hunt", "--app", "lock-service", "--jobs", "257"],
+        &["hunt", "--app", "lock-service", "--jobs", "-1"],
         &["replay", "--app", "lock-service", "--file", missing],
         &["replay", "--app", "lock-service", "--file", garbage],
         &["shrink", "--app", "lock-service"],
@@ -315,5 +345,84 @@ fn usage_and_input_errors_exit_with_2() {
         let r = evocation(args);
         assert_eq!(r.code, 2, "{args:?}: {}{}", r.stdout, r.stderr);
         assert!(!r.stderr.is_empty(), "{args:?} printed no error");
+    }
+}
+
+#[test]
+fn the_jobs_limit_is_inclusive() {
+    for jobs in ["1", "256"] {
+        let r = evocation(&[
+            "hunt",
+            "--app",
+            "lock-service",
+            "--variant",
+            "fenced",
+            "--seeds",
+            "0..3",
+            "--jobs",
+            jobs,
+        ]);
+        assert_eq!(r.code, 0, "--jobs {jobs}: {}{}", r.stdout, r.stderr);
+        assert!(
+            r.stdout.contains(&format!("with {jobs} jobs")),
+            "{}",
+            r.stdout
+        );
+    }
+}
+
+#[test]
+fn a_closed_stdout_pipe_is_not_an_error() {
+    // The hunt still runs to the end and reports through its exit code.
+    let args = ["hunt", "--app", "lock-service", "--seeds", "0..200"];
+    let (code, stderr) = evocation_to(&args, closed_pipe());
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+
+    let (code, stderr) = evocation_to(&["list"], closed_pipe());
+    assert_eq!(code, 0, "{stderr}");
+
+    // Files are still written.
+    let out = temp("min-closed-pipe.json");
+    let args = [
+        "shrink",
+        "--app",
+        "lock-service",
+        "--seed",
+        PINNED_SEED,
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    let (code, stderr) = evocation_to(&args, closed_pipe());
+    assert_eq!(code, 1, "{stderr}");
+    assert!(std::fs::read_to_string(&out).unwrap().contains("Pause"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_stdout_exits_with_2() {
+    for args in [
+        &["list"][..],
+        &[
+            "run",
+            "--app",
+            "lock-service",
+            "--variant",
+            "fenced",
+            "--seed",
+            "1",
+        ],
+        &["hunt", "--app", "lock-service", "--seeds", "0..50"],
+    ] {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let (code, stderr) = evocation_to(args, full);
+        assert_eq!(code, 2, "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("cannot write to stdout"),
+            "{args:?}: {stderr}"
+        );
     }
 }
