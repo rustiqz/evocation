@@ -310,6 +310,30 @@ fn pinned_seed_shrinks_to_a_single_pause() {
     assert_eq!(shrink("buggy", &json).unwrap(), small_json);
 }
 
+/// The lowest failing seed in 0..10000, which `evocation hunt` reports.
+const LOWEST_FAILING_SEED: u64 = 11;
+
+#[test]
+fn lowest_failing_seed_shrinks_to_three_faults() {
+    // Chunk removal alone left six faults here; the small-subset search finds three.
+    let json = generate("buggy", LOWEST_FAILING_SEED).unwrap();
+    let small: Scenario<()> = serde_json::from_str(&shrink("buggy", &json).unwrap()).unwrap();
+    assert_eq!(small.faults.len(), 3, "{:?}", small.faults);
+    let outcome = run_with(config("buggy").unwrap(), small).unwrap().outcome;
+    assert!(
+        matches!(&outcome, Outcome::Violation { invariant, .. } if invariant == "no-stale-write"),
+        "{outcome:?}"
+    );
+    // It really is the lowest: every seed below it passes.
+    for seed in 0..LOWEST_FAILING_SEED {
+        assert_eq!(
+            report("buggy", seed).outcome,
+            Outcome::Completed,
+            "seed {seed}"
+        );
+    }
+}
+
 #[test]
 fn shrinking_a_passing_scenario_is_an_error() {
     let json = generate("fenced", PINNED_SEED).unwrap();
