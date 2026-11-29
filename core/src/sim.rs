@@ -110,6 +110,10 @@ struct Slot<N: Node> {
     /// Events that arrived during a pause.
     held: Vec<Pending<N>>,
     peers: Vec<NodeId>,
+    /// Trace index of this node's last `Event::State`, or `None` if it has
+    /// logged none since its last crash. Only for viewers: it never affects
+    /// behaviour. (An index, not a copy, so no state is ever cloned.)
+    described: Option<usize>,
 }
 
 type Factory<N> = Box<dyn Fn(NodeId, &[NodeId]) -> N>;
@@ -157,6 +161,7 @@ impl<N: Node> Simulation<N> {
                     paused: false,
                     held: Vec::new(),
                     peers,
+                    described: None,
                 }
             })
             .collect();
@@ -477,6 +482,7 @@ impl<N: Node> Simulation<N> {
         };
         handler(node, &mut ctx);
         let actions = ctx.actions;
+        let state = node.describe();
 
         // Disk operations already happened; record them first.
         for entry in std::mem::take(&mut slot.disk.log) {
@@ -490,6 +496,16 @@ impl<N: Node> Simulation<N> {
                     digest: fnv1a(&bytes), // so differing contents change the trace
                 },
             });
+        }
+
+        // The node's new state, if it has one to show and it changed.
+        let last = self.slots[id.0 as usize]
+            .described
+            .map(|i| &self.trace.entries[i].event);
+        let changed = !matches!(last, Some(Event::State { state: old, .. }) if *old == state);
+        if !state.is_null() && changed {
+            self.slots[id.0 as usize].described = Some(self.trace.entries.len());
+            self.log(Event::State { node: id, state });
         }
 
         for action in actions {
@@ -636,6 +652,8 @@ impl<N: Node> Simulation<N> {
         slot.node = None;
         slot.paused = false;
         slot.armed.clear();
+        // Forget the last state, so the restarted node's first one is logged.
+        slot.described = None;
         let held = std::mem::take(&mut slot.held);
 
         let keep = if torn {
