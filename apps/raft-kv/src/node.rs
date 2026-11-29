@@ -22,8 +22,9 @@ const ELECTION_MIN_MS: u64 = 150;
 const ELECTION_MAX_MS: u64 = 300;
 /// How often a leader sends heartbeats (well below the election timeout).
 const HEARTBEAT: Duration = Duration::millis(50);
-/// Most entries in one AppendEntries, so a far-behind follower catches up in steps.
-const MAX_BATCH: usize = 64;
+/// Most entries in one AppendEntries. Small, so a follower that is behind
+/// catches up over several rounds and that path is exercised too.
+const MAX_BATCH: usize = 4;
 
 /// What is written to disk (borrowed for writing, owned for reading).
 #[derive(Serialize)]

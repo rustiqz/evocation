@@ -54,13 +54,20 @@ struct Stats {
     /// Operations answered with a result (not `NotLeader`).
     completed: usize,
     not_leader: usize,
+    /// Answered `Cas` operations: matched, and not.
+    cas_ok: usize,
+    cas_failed: usize,
 }
 
 fn stats(trace: &Trace) -> Stats {
     let mut s = Stats::default();
     let mut role: BTreeMap<NodeId, String> = BTreeMap::new();
+    let mut cas: BTreeSet<RequestId> = BTreeSet::new();
     for entry in &trace.entries {
         match &entry.event {
+            Event::Invoke { id, request, .. } if request.get("Cas").is_some() => {
+                cas.insert(*id);
+            }
             Event::State { node, state } => {
                 let r = state["role"].as_str().unwrap().to_string();
                 if r == "leader" {
@@ -73,11 +80,15 @@ fn stats(trace: &Trace) -> Stats {
                     s.leader_crashes += 1;
                 }
             }
-            Event::Return { response, .. } => {
+            Event::Return { id, response } => {
                 if response.get("NotLeader").is_some() {
                     s.not_leader += 1;
                 } else {
                     s.completed += 1;
+                    if cas.contains(id) {
+                        s.cas_ok += usize::from(response == "Ok");
+                        s.cas_failed += usize::from(response.get("CasFailed").is_some());
+                    }
                 }
             }
             _ => {}
@@ -435,6 +446,7 @@ fn correct_servers_pass_seeds_0_to_300_and_faults_really_bite() {
 fn print_fault_statistics_for_10000_seeds() {
     let (mut changes, mut leader_crashes, mut completed_seeds, mut completed, mut refused) =
         (0, 0, 0, 0, 0);
+    let (mut cas_ok, mut cas_failed) = (0, 0);
     for seed in 0..10_000 {
         let r = report(CORRECT, seed);
         assert_eq!(r.outcome, Outcome::Completed, "seed {seed}");
@@ -444,12 +456,17 @@ fn print_fault_statistics_for_10000_seeds() {
         completed_seeds += usize::from(s.completed > 0);
         completed += s.completed;
         refused += s.not_leader;
+        cas_ok += s.cas_ok;
+        cas_failed += s.cas_failed;
     }
     println!(
         "seeds 0..10000: {changes} with a leader change, {leader_crashes} with a leader crash, \
          {completed_seeds} with a completed op; ops: {completed} completed, {refused} NotLeader, \
-         {} pending",
-        10_000 * OPS as usize - completed - refused
+         {} pending; {:.1} completed per seed; answered Cas: {cas_ok} ok, {cas_failed} failed \
+         ({:.1}% ok)",
+        10_000 * OPS as usize - completed - refused,
+        completed as f64 / 10_000.0,
+        100.0 * cas_ok as f64 / (cas_ok + cas_failed).max(1) as f64
     );
 }
 

@@ -27,6 +27,7 @@ use evocation_core::{
 };
 pub use node::RaftNode;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 // ----- what travels over the network -----
 
@@ -164,6 +165,9 @@ const OPS: u64 = 100;
 const CLIENTS: u64 = 4;
 /// A few keys, so operations collide.
 const KEYS: [&str; 3] = ["a", "b", "c"];
+/// A `Cas` expects one of this many most recent values written to its key
+/// (or absence, if nothing was written yet).
+const CAS_LOOKBACK: u64 = 3;
 
 /// Limits that keep hostile scenario files cheap.
 const MAX_NODES: u32 = 16;
@@ -177,23 +181,44 @@ fn generate_scenario(seed: u64) -> Scenario<Request> {
     let mut scenario = Scenario::new(seed, NODES, DEADLINE);
     scenario.torn_writes = true;
     let mut scenario = scenario.with_random_faults(FAULTS);
-    for i in 0..OPS {
-        // Key `(i, 1)`: fault `i` uses `(i, 0)`, so the streams never collide.
-        let mut r = rng::stream(seed, Domain::Scenario, i, 1);
-        let at = Time(rng::between(&mut r, 0, DEADLINE.0));
-        let client = ClientId(rng::between(&mut r, 0, CLIENTS - 1) as u32);
-        let node = NodeId(rng::between(&mut r, 0, NODES as u64 - 1) as u32);
-        let key = KEYS[rng::between(&mut r, 0, KEYS.len() as u64 - 1) as usize].to_string();
+
+    // First draw when, who, where, which key and what kind of operation.
+    // Key `(i, 1)`: fault `i` uses `(i, 0)`, so the streams never collide.
+    let mut drafts: Vec<(u64, ClientOp<()>, String, u64)> = (0..OPS)
+        .map(|i| {
+            let mut r = rng::stream(seed, Domain::Scenario, i, 1);
+            let op = ClientOp {
+                at: Time(rng::between(&mut r, 0, DEADLINE.0)),
+                client: ClientId(rng::between(&mut r, 0, CLIENTS - 1) as u32),
+                node: NodeId(rng::between(&mut r, 0, NODES as u64 - 1) as u32),
+                request: (),
+            };
+            let key = KEYS[rng::between(&mut r, 0, KEYS.len() as u64 - 1) as usize].to_string();
+            (i, op, key, rng::between(&mut r, 0, 2))
+        })
+        .collect();
+    drafts.sort_by_key(|(i, op, ..)| (op.at, *i));
+
+    // Then build the requests in time order. A `Cas` expects one of the last
+    // few values written to its key, so a fair share of them can succeed.
+    let mut written: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (i, op, key, kind) in drafts {
         let value = format!("v{i}");
-        let request = match rng::between(&mut r, 0, 2) {
+        let request = match kind {
             0 => Request::Get { key },
-            1 => Request::Put { key, value },
+            1 => {
+                written.entry(key.clone()).or_default().push(value.clone());
+                Request::Put { key, value }
+            }
             _ => {
-                // Expect absence or some earlier value, so some CAS succeed.
-                let expected = match rng::between(&mut r, 0, i) {
-                    0 => None,
-                    j => Some(format!("v{}", j - 1)),
-                };
+                let history = written.entry(key.clone()).or_default();
+                let mut r = rng::stream(seed, Domain::Scenario, i, 2);
+                let back = rng::between(&mut r, 1, CAS_LOOKBACK.min(history.len() as u64).max(1));
+                let expected = history
+                    .len()
+                    .checked_sub(back as usize)
+                    .map(|j| history[j].clone());
+                history.push(value.clone());
                 Request::Cas {
                     key,
                     expected,
@@ -202,13 +227,12 @@ fn generate_scenario(seed: u64) -> Scenario<Request> {
             }
         };
         scenario.ops.push(ClientOp {
-            at,
-            client,
-            node,
+            at: op.at,
+            client: op.client,
+            node: op.node,
             request,
         });
     }
-    scenario.ops.sort_by_key(|op| op.at); // stable: ties keep generation order
     scenario
 }
 
