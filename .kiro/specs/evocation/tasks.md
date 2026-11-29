@@ -78,10 +78,15 @@ Requirements R4.1, design section 17.
 
 ## Checker (Dec 3) - branch `feat/linearizability`
 Requirements R4.2, design section 18.
-- [ ] `lin.rs` + KV model
-- [ ] Tests: accepts sequential and valid concurrent histories; rejects
-      hand-built bad ones; handles pending operations
-- [ ] Raft passes with the checker on
+- [x] `lin.rs` + KV model (per key; `NotLeader` left out; step budget gives
+      `Unknown`, reported as `linearizability-unknown`, never a pass)
+- [x] Tests: accepts sequential and valid concurrent histories; rejects
+      hand-built bad ones (stale read, lost write, wrong `Cas`, real-time
+      order); handles pending operations both ways; a hostile history hits
+      the budget
+- [x] Raft passes with the checker on (seeds 0..2000 in the tests, hunt
+      0..10000 clean); `apply_uncommitted` fails it (first on seed 10);
+      traces and hashes unchanged (`compare.mjs` agrees)
 
 ## Submit (Dec 3) - branch `feat/release`
 - [ ] README: what, why, live URL, quickstart, architecture, determinism rules,
