@@ -456,11 +456,13 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
   `apps/lock-service/scenarios/slow-node.json` (buggy, the slow-nodes-only
   scenario of seed 3, shrunk; section 12) and
   `apps/raft-kv/scenarios/` `stale-reads.json` (53), `amnesia.json` (17),
-  `lying-fsync.json` (0) and `rollback.json` (19). `stale-appended.json` and
+  `lying-fsync.json` (0) and `rollback.json` (19), plus the hand-built
+  `apps/raft-kv/scenarios/lease-reads.json` (section 17). `stale-appended.json` and
   `commit-unvouched.json` stay out: their bug flags exist only in tests.
 - **Pass rule**: each gallery file fails its own variant, and the app's
   correct servers show that the failure belongs to that variant:
-  - `figure-8.json` and `stale-reads.json` pass on `correct`, and
+  - `figure-8.json`, `stale-reads.json` and `lease-reads.json` pass on
+    `correct`, and
     `stale-write.json` and `slow-node.json` pass on `fenced` (the lock
     service's correct version; its default variant is `buggy`).
   - `amnesia.json`, `lying-fsync.json` and `rollback.json` belong to variants
@@ -528,9 +530,10 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
 - Variants: `correct` (the default, every bug off), `stale-reads` (the
   `stale_reads` flag, below) and `amnesia` (correct servers, broken
   environment, below), `lying-fsync` (correct servers, lying disks, below)
-  `figure-8` (the `commit_old_terms_by_count` flag, below) and `rollback`
-  (correct servers restored from old snapshots, below). `correct`,
-  `stale-reads` and `figure-8` get the same scenario for a seed; `amnesia`
+  `figure-8` (the `commit_old_terms_by_count` flag, below), `rollback`
+  (correct servers restored from old snapshots, below) and `lease-reads`
+  (the `lease_reads` flag, below). `correct`, `stale-reads`, `figure-8` and
+  `lease-reads` get the same scenario for a seed; `amnesia`
   gets that scenario plus 6 `Amnesia` faults, `lying-fsync` plus 8 lying-disk
   windows, each with a crash inside it, `rollback` plus 12 snapshot-and-rollback
   pairs. Swarm mode (`generate_swarm`) adds the same extra faults.
@@ -559,9 +562,9 @@ breaking one rule so tests can show the checks are not vacuous:
 past the last index the leader vouched for), `accept_stale_appended` (a leader
 acts on replies from older terms), `keep_vote_on_new_term` (a liveness bug,
 caught by a convergence test rather than an invariant), `stale_reads` and
-`commit_old_terms_by_count`. `stale_reads` is shipped as variant
-`stale-reads` and `commit_old_terms_by_count` as variant `figure-8`; the
-others are for tests only.
+`commit_old_terms_by_count` and `lease_reads`. `stale_reads` is shipped as
+variant `stale-reads`, `commit_old_terms_by_count` as `figure-8` and
+`lease_reads` as `lease-reads`; the others are for tests only.
 
 **`stale_reads`:** a server that believes it is leader answers a `Get` at once
 from its own applied map, without appending it to the log. A leader that was
@@ -662,6 +665,77 @@ passes on `correct` (tests in `tests.rs`):
   cut drops the retries that would repair the follower's log. The next
   heartbeat vouches only for entries 1 to 4, and the buggy follower commits
   and applies its stale entry 6.
+
+**`lease_reads`** (Raft dissertation, section 6.4.1). Not a bug in itself: a
+textbook optimisation that is correct only while clocks drift less than an
+assumed bound. CockroachDB's Jepsen tests showed the same thing: clock offsets
+beyond the configured maximum broke its guarantees.
+- Each leader broadcast is a heartbeat round. The leader notes its start on
+  its own clock, and the AppendEntries carry the round number, which every
+  answer echoes. The field is left out of the JSON when unset, so other
+  variants' messages and traces are unchanged.
+- Any answer in the leader's term counts as an acknowledgement, success or
+  not. Once a majority (the leader included) has acknowledged a round, the
+  leader holds a lease until round start + `LEASE` on its clock. `LEASE` is
+  `ELECTION_MIN / (1 + MAX_DRIFT)`: 150 ms / 1.01 = 148.514 ms, with
+  `MAX_DRIFT` = 1% (10,000 ppm).
+- While the lease holds, and only once an entry of the leader's own term is
+  committed, a `Get` is answered at once from the leader's applied map.
+  Otherwise it goes through the log, as in `correct`. A new leader's map may
+  lack entries an earlier leader committed until its own no-op commits.
+- **Two rules from section 4.2.3, with `lease_reads` only.** A server ignores
+  RequestVote (not even adopting its term) while it leads, and for a minimum
+  election timeout (150 ms on its own clock) after it last heard from its
+  leader. A restarted server does the same for 150 ms after the restart,
+  because it may have answered a heartbeat just before the crash. Without
+  these rules a rival could win during a lease even with perfect clocks: a
+  voter that just acknowledged the leader could still vote for a candidate
+  whose timer fired. Ignoring a message is always safe in Raft, so these
+  rules cost only liveness.
+
+*Why it is safe when clocks drift less than `MAX_DRIFT`* (no clock runs more
+than 1.01 times as fast as another, and no clock jumps):
+- Let round r start at true time T. Every follower in the acknowledging
+  majority got the round at T or later and then refuses votes for 150 ms on
+  its own clock.
+- A new leader needs a majority of votes, so at least one of them comes from
+  that acknowledging majority. That vote cannot come before that follower's
+  150 ms have passed.
+- During the lease, the leader's clock advances `LEASE` = 150 / 1.01 ms. A
+  follower's clock runs at most 1.01 times as fast, so it advances at most
+  150 ms over the same true time. The follower's window therefore lasts at
+  least until the lease ends.
+- So no other leader exists during the lease. The leader's map, complete
+  once its own no-op is committed, holds every write a client was told
+  succeeded, and a lease read is linearizable.
+- A `ClockSkew` fault breaks the assumption. A leader whose clock jumps back,
+  or runs slow, holds its lease too long in true time. A voter whose clock
+  jumps forward, or runs fast, starts voting too early.
+
+*Results:*
+- With the ClockSkew faults removed from each generated scenario,
+  `lease-reads` passes seeds 0..500, with no Unknown verdict.
+- Gets on those seeds: 2,473 answered from the lease (mean 23.4 ms) and 194
+  through the log (mean 276.3 ms), mean 41.8 ms overall. `correct` answers
+  2,518 Gets on the same scenarios, mean 63.0 ms.
+- **Random seeds do not find the failure, even with clock skew.** Seeds 0..500
+  of the normal scenarios all pass (pinned in a test), `hunt` finds none in
+  0..10,000, and none in 0..3,000 with `--swarm`.
+- Rate skew alone (±20%) cannot break the lease. A new leader needs at least
+  250 ms: 150 ms of vote refusal, then an election timeout of at least
+  150 ms, both shortened by at most 1/1.2. A lease stretched by a slow clock
+  lasts at most about 185 ms (148.514 / 0.8).
+- A stale lease read needs the leader cut off, a large clock jump, a write
+  done on the new leader and a read sent to the old one, all within about
+  150 ms. Adding extra ClockSkew faults to the scenario did not help much:
+  6, 12 or 24 jumps of up to 500 ms, and 6 of up to 2 s, gave no failure on
+  seeds 0..500; 12 of up to 2 s gave one (seed 191). That scenario is not
+  shipped.
+- `scenarios/lease-reads.json` builds the schedule by hand, like
+  `figure-8.json`. Leader n0's clock jumps back 0.5 s as a partition cuts it
+  off, and it serves a stale read at 1.310 s. The file fails `lease-reads`
+  on linearizability, passes `correct`, and passes `lease-reads` once its
+  ClockSkew fault is removed.
 
 **Slow nodes** (a test, not a variant). The correct servers, run on the
 normal scenario plus 4 `SlowNode` windows (random node, start, 10 ms to 2 s,

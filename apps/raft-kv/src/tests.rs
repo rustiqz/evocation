@@ -18,6 +18,7 @@ const CORRECT: Bugs = Bugs {
     accept_stale_appended: false,
     keep_vote_on_new_term: false,
     stale_reads: false,
+    lease_reads: false,
     commit_old_terms_by_count: false,
 };
 
@@ -1480,4 +1481,132 @@ fn correct_servers_stay_safe_with_slow_nodes_but_answer_slower() {
     );
     // Slow nodes make answers slower, never faster on average.
     assert!(mean_and_max(&slow.1).0 > mean_and_max(&normal.1).0);
+}
+
+// ----- the lease-reads variant -----
+
+const LEASE_READS_BUGS: Bugs = Bugs {
+    lease_reads: true,
+    ..CORRECT
+};
+
+const LEASE_READS_FILE: &str = include_str!("../scenarios/lease-reads.json");
+
+/// The generated scenario without its ClockSkew faults: clocks that keep the
+/// lease's assumption.
+fn without_skew(mut scenario: Scenario<Request>) -> Scenario<Request> {
+    scenario
+        .faults
+        .retain(|f| !matches!(f.fault, Fault::ClockSkew { .. }));
+    scenario
+}
+
+#[test]
+fn the_lease_is_the_minimum_election_timeout_over_one_plus_the_drift() {
+    assert_eq!(node::LEASE, Duration(148_514)); // 150 ms / 1.01, rounded down
+}
+
+/// Answer times of the Gets answered with a value, split by how they were
+/// served: (from the lease, through the log).
+fn get_times(sim: &Simulation<RaftNode>) -> (Vec<u64>, Vec<u64>) {
+    let leased: BTreeSet<String> = sim
+        .trace()
+        .entries
+        .iter()
+        .filter_map(|e| match &e.event {
+            Event::Note { text, .. } => text.strip_prefix(&format!("{}: ", node::LEASE_NOTE)),
+            _ => None,
+        })
+        .map(str::to_string)
+        .collect();
+    let (mut lease, mut log) = (Vec::new(), Vec::new());
+    for entry in sim.history() {
+        if let (Request::Get { .. }, Some((at, Response::Value(_)))) =
+            (&entry.request, &entry.returned)
+        {
+            let took = at.0 - entry.invoked.0;
+            let id = format!("client {} op {}", entry.id.client.0, entry.id.op);
+            if leased.contains(&id) {
+                lease.push(took);
+            } else {
+                log.push(took);
+            }
+        }
+    }
+    (lease, log)
+}
+
+#[test]
+fn lease_reads_are_correct_while_clocks_keep_the_assumption() {
+    let (mut lease, mut log, mut correct) = (Vec::new(), Vec::new(), Vec::new());
+    for seed in 0..500 {
+        let scenario = without_skew(generate_scenario(seed));
+        // Completed includes the linearizability check, and Unknown would be
+        // a violation of `linearizability-unknown`, so neither happened.
+        assert_eq!(
+            check_with(LEASE_READS_BUGS, scenario.clone()).unwrap(),
+            Outcome::Completed,
+            "seed {seed}"
+        );
+        let (_, sim) = finished(LEASE_READS_BUGS, scenario.clone());
+        let (l, g) = get_times(&sim);
+        lease.extend(l);
+        log.extend(g);
+        let (_, sim) = finished(CORRECT, scenario);
+        let (none, through_log) = get_times(&sim);
+        assert!(none.is_empty());
+        correct.extend(through_log);
+    }
+    let mean = |t: &[u64]| t.iter().sum::<u64>() as f64 / t.len().max(1) as f64 / 1000.0;
+    let all: Vec<u64> = lease.iter().chain(&log).copied().collect();
+    println!(
+        "lease-reads, seeds 0..500 without clock skew: {} Gets from the lease (mean {:.1} ms), {} through the log (mean {:.1} ms); all Gets mean {:.1} ms. correct: {} Gets, mean {:.1} ms",
+        lease.len(),
+        mean(&lease),
+        log.len(),
+        mean(&log),
+        mean(&all),
+        correct.len(),
+        mean(&correct)
+    );
+    assert!(lease.len() > log.len());
+    assert!(mean(&all) < mean(&correct));
+}
+
+#[test]
+fn random_seeds_do_not_break_the_lease_even_with_clock_skew() {
+    // Pinned: none of seeds 0..500 fails on the normal scenarios (and hunt
+    // finds none in 0..10000). A stale lease read needs the leader cut off,
+    // its clock jumped far back (or a voter's far forward), a write done on
+    // the new leader and a read sent to the old one, all within about 150
+    // ms; `scenarios/lease-reads.json` builds that by hand.
+    for seed in 0..500 {
+        let outcome = check(LEASE_READS, &generate(LEASE_READS, seed).unwrap()).unwrap();
+        assert_eq!(outcome, Outcome::Completed, "seed {seed}");
+    }
+}
+
+#[test]
+fn the_lease_reads_file_fails_only_because_of_its_clock_jump() {
+    let outcome = check(LEASE_READS, LEASE_READS_FILE).unwrap();
+    assert_eq!(
+        violated(&outcome),
+        Some(linearizability::LINEARIZABILITY),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        check("correct", LEASE_READS_FILE).unwrap(),
+        Outcome::Completed
+    );
+    let scenario = parse(LEASE_READS_FILE).unwrap();
+    assert!(
+        scenario
+            .faults
+            .iter()
+            .any(|f| matches!(f.fault, Fault::ClockSkew { .. }))
+    );
+    assert_eq!(
+        check_with(LEASE_READS_BUGS, without_skew(scenario)).unwrap(),
+        Outcome::Completed
+    );
 }
