@@ -230,8 +230,8 @@ const ROLLBACK_GAP: (u64, u64) = (1_000_000, 5_000_000);
 /// domain: fault `i` uses `(i, 0)`, op `i` uses `(i, 1)`, the `Cas` look-back
 /// of op `i` uses `(i, 2)`, Amnesia fault `i` (see [`with_amnesia`]) uses
 /// `(i, 3)`, lying-disk window `i` (see [`with_lying_disks`]) uses `(i, 4)`
-/// and snapshot-and-rollback pair `i` (see [`with_rollbacks`]) uses
-/// `(i, 5)`. So no stream is shared and adding one kind of item leaves the
+/// snapshot-and-rollback pair `i` (see [`with_rollbacks`]) uses `(i, 5)`
+/// and, in the fail-slow test only, slow window `i` uses `(i, 6)`. So no stream is shared and adding one kind of item leaves the
 /// others unchanged. Swarm mode draws its random faults from the separate
 /// `Swarm` domain instead (see [`scenario_with`]). Tests use this name.
 #[cfg(test)]

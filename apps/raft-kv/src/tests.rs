@@ -1382,3 +1382,102 @@ fn shrinking_a_rollback_failure_keeps_a_rollback_and_the_invariant() {
         small.faults
     );
 }
+
+// ----- fail-slow nodes -----
+
+/// SlowNode windows added to the normal scenario in the fail-slow test.
+const SLOW_WINDOWS: u64 = 4;
+/// Their slowdown factors (fail-slow hardware is often tens of times slower).
+const SLOW_FACTORS: (u64, u64) = (5, 50);
+
+/// The normal scenario for `seed` plus `SLOW_WINDOWS` SlowNode windows: a
+/// random node, start, length (10 ms to 2 s) and factor each, from stream
+/// `(i, 6)`, so the normal faults and ops stay the same.
+fn with_slow_nodes(mut scenario: Scenario<Request>) -> Scenario<Request> {
+    for i in 0..SLOW_WINDOWS {
+        let mut r = rng::stream(scenario.seed, Domain::Scenario, i, 6);
+        let at = Time(rng::between(&mut r, 0, scenario.deadline.0));
+        let node = NodeId(rng::between(&mut r, 0, scenario.nodes as u64 - 1) as u32);
+        let duration = Duration(rng::between(&mut r, 10_000, 2_000_000));
+        let factor = rng::between(&mut r, SLOW_FACTORS.0, SLOW_FACTORS.1) as u32;
+        scenario.faults.push(TimedFault {
+            at,
+            fault: Fault::SlowNode {
+                node,
+                duration,
+                factor,
+            },
+        });
+    }
+    scenario.faults.sort_by_key(|f| f.at); // stable: ties keep generation order
+    scenario
+}
+
+/// Time from invoke to answer of every answered operation, in microseconds:
+/// (all answers, answers other than NotLeader).
+fn answer_times(sim: &Simulation<RaftNode>) -> (Vec<u64>, Vec<u64>) {
+    let (mut all, mut served) = (Vec::new(), Vec::new());
+    for entry in sim.history() {
+        if let Some((at, response)) = &entry.returned {
+            let took = at.0 - entry.invoked.0;
+            all.push(took);
+            if !matches!(response, Response::NotLeader { .. }) {
+                served.push(took);
+            }
+        }
+    }
+    (all, served)
+}
+
+fn mean_and_max(times: &[u64]) -> (u64, u64) {
+    let sum: u64 = times.iter().sum();
+    (
+        sum / times.len().max(1) as u64,
+        times.iter().copied().max().unwrap_or(0),
+    )
+}
+
+#[test]
+fn correct_servers_stay_safe_with_slow_nodes_but_answer_slower() {
+    let (mut normal, mut slow) = ((Vec::new(), Vec::new()), (Vec::new(), Vec::new()));
+    for seed in 0..500 {
+        for (scenario, into) in [
+            (generate_scenario(seed), &mut normal),
+            (with_slow_nodes(generate_scenario(seed)), &mut slow),
+        ] {
+            let (outcome, sim) = finished(CORRECT, scenario);
+            assert_eq!(outcome, Outcome::Completed, "seed {seed}");
+            assert_eq!(
+                linearizability::check_history(sim.history()),
+                Ok(()),
+                "seed {seed}"
+            );
+            let (all, served) = answer_times(&sim);
+            into.0.extend(all);
+            into.1.extend(served);
+        }
+    }
+    let ms = |(mean, max): (u64, u64)| {
+        format!(
+            "mean {:.1} ms, max {:.1} ms",
+            mean as f64 / 1e3,
+            max as f64 / 1e3
+        )
+    };
+    println!(
+        "answered ops, seeds 0..500: without slow nodes {} ({} answers), with {} ({} answers)",
+        ms(mean_and_max(&normal.0)),
+        normal.0.len(),
+        ms(mean_and_max(&slow.0)),
+        slow.0.len()
+    );
+    println!(
+        "answers other than NotLeader: without slow nodes {} ({}), with {} ({})",
+        ms(mean_and_max(&normal.1)),
+        normal.1.len(),
+        ms(mean_and_max(&slow.1)),
+        slow.1.len()
+    );
+    // Slow nodes make answers slower, never faster on average.
+    assert!(mean_and_max(&slow.1).0 > mean_and_max(&normal.1).0);
+}
