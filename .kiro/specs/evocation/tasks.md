@@ -261,4 +261,6 @@ Requirements R4.1 and R4.2, design sections 16 and 17.
 
 ## Kiro artifacts
 - [x] `.kiro/steering/determinism.md`, `.kiro/steering/workflow.md`
-- [ ] `.kiro/hooks/`: run `cargo test -p evocation-core` on save of core files
+- [x] `.kiro/hooks/`: run `cargo test -p evocation-core` on save of core files;
+      also a determinism guard, a spec consistency check, a story checker for
+      scenario files, and a pre-PR check that blocks `gh pr create` on failure
