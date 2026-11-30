@@ -218,11 +218,23 @@ const FIGURE_8: &str = "figure-8";
 /// of op `i` uses `(i, 2)`, Amnesia fault `i` (see [`with_amnesia`]) uses
 /// `(i, 3)` and lying-disk window `i` (see [`with_lying_disks`]) uses
 /// `(i, 4)`. So no stream is shared and adding one kind of item leaves the
-/// others unchanged.
+/// others unchanged. Swarm mode draws its random faults from the separate
+/// `Swarm` domain instead (see [`scenario_with`]). Tests use this name.
+#[cfg(test)]
 fn generate_scenario(seed: u64) -> Scenario<Request> {
+    scenario_with(seed, false)
+}
+
+/// The scenario for `seed`, with the 12 random faults, or in swarm mode a
+/// seed-chosen mix and number of them. The ops are the same either way.
+fn scenario_with(seed: u64, swarm: bool) -> Scenario<Request> {
     let mut scenario = Scenario::new(seed, NODES, DEADLINE);
     scenario.torn_writes = true;
-    let mut scenario = scenario.with_random_faults(FAULTS);
+    let mut scenario = if swarm {
+        scenario.with_swarm_faults()
+    } else {
+        scenario.with_random_faults(FAULTS)
+    };
 
     // First draw when, who, where, which key and what kind of operation.
     let mut drafts: Vec<(u64, ClientOp<()>, String, u64)> = (0..OPS)
@@ -326,9 +338,10 @@ fn with_lying_disks(mut scenario: Scenario<Request>, count: u64) -> Scenario<Req
 }
 
 /// The scenario of a variant for a seed: the plain one, plus Amnesia faults
-/// for `amnesia` or lying-disk windows for `lying-fsync`.
-fn scenario_of(variant: &str, seed: u64) -> Scenario<Request> {
-    let scenario = generate_scenario(seed);
+/// for `amnesia` or lying-disk windows for `lying-fsync`. Swarm mode changes
+/// only the random faults; these are added the same way.
+fn scenario_of(variant: &str, seed: u64, swarm: bool) -> Scenario<Request> {
+    let scenario = scenario_with(seed, swarm);
     match variant {
         AMNESIA => with_amnesia(scenario, AMNESIA_FAULTS),
         LYING_FSYNC => with_lying_disks(scenario, LYING_WINDOWS),
@@ -361,7 +374,12 @@ fn bugs_of(variant: &str) -> Result<Bugs, String> {
 /// `amnesia` and `lying-fsync` get that scenario plus their own extra faults.
 fn generate(variant: &str, seed: u64) -> Result<String, String> {
     bugs_of(variant)?;
-    serde_json::to_string(&scenario_of(variant, seed)).map_err(|e| e.to_string())
+    serde_json::to_string(&scenario_of(variant, seed, false)).map_err(|e| e.to_string())
+}
+
+fn generate_swarm(variant: &str, seed: u64) -> Result<String, String> {
+    bugs_of(variant)?;
+    serde_json::to_string(&scenario_of(variant, seed, true)).map_err(|e| e.to_string())
 }
 
 /// Build the cluster with its four invariants. Rejects scenarios it cannot
@@ -470,6 +488,7 @@ pub fn app() -> AppSpec {
         description: "Raft replicated key-value store (get, put, cas) with the four safety invariants and a linearizability check",
         variants: &VARIANTS,
         generate,
+        generate_swarm,
         run,
         check,
         shrink,

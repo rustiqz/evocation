@@ -150,6 +150,22 @@ Requirements R4.1 and R4.2, design section 17.
 - [x] `compare.mjs` runs `figure-8`; CLI outcomes and trace hashes of every
       existing variant unchanged on seeds 0..200 plus 453
 
+## Swarm (branch feat/swarm)
+Requirements R6.1 and R1.6, design sections 8 and 15.
+- [x] `Scenario::with_swarm_faults` and `Swarm::of`: a non-empty subset of
+      the six random kinds and a count from {6, 12, 24, 48}, from the new
+      domain `Domain::Swarm`; `with_random_faults` unchanged
+- [x] `AppSpec.generate_swarm` in both apps; faults a variant adds on purpose
+      stay
+- [x] CLI `--swarm` on `run`, `hunt` and `shrink` (`--seed` only); hunt's
+      `replay:` and `shrink:` hints keep `--swarm`; help text
+- [x] Tests: a swarm scenario is deterministic and uses only its kinds;
+      variant faults and ops are kept; `hunt --swarm` failure reproduces
+      with `run --swarm` and `shrink --swarm` keeps the invariant;
+      `--swarm --file` exits 2
+- [x] Table over seeds 0..3000, normal against swarm (in the PR); outputs
+      without `--swarm` unchanged on seeds 0..200 plus 453
+
 ## Submit (Dec 3) - branch `feat/release`
 - [ ] README: what, why, live URL, quickstart, architecture, determinism rules,
       known limitations

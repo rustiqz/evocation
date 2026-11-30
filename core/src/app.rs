@@ -25,6 +25,11 @@ pub struct AppSpec {
     pub variants: &'static [&'static str],
     /// A scenario derived from a seed, as JSON.
     pub generate: fn(variant: &str, seed: u64) -> Result<String, String>,
+    /// Like `generate`, but in swarm mode: the seed also picks which kinds of
+    /// random fault are on and how many there are
+    /// ([`crate::Scenario::with_swarm_faults`]). Faults a variant adds on
+    /// purpose (`Amnesia`, `LyingDisk`) are added as usual.
+    pub generate_swarm: fn(variant: &str, seed: u64) -> Result<String, String>,
     /// Run a scenario given as JSON: build the nodes, add the invariants, run.
     pub run: fn(variant: &str, scenario_json: &str) -> Result<RunReport, String>,
     /// Like `run`, but returns only the outcome: no trace copy, no hash.

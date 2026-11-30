@@ -842,3 +842,25 @@ fn describe_shows_each_role() {
         "{resource}"
     );
 }
+
+// ----- swarm mode -----
+
+#[test]
+fn a_swarm_scenario_is_deterministic_and_uses_only_its_kinds() {
+    for seed in 0..100 {
+        let json = generate_swarm("buggy", seed).unwrap();
+        assert_eq!(json, generate_swarm("fenced", seed).unwrap());
+        assert_eq!(json, generate_swarm("buggy", seed).unwrap());
+        let s: Scenario<()> = serde_json::from_str(&json).unwrap();
+        let swarm = evocation_core::Swarm::of(seed, s.nodes);
+        assert_eq!(s.faults.len() as u32, swarm.count);
+        for f in &s.faults {
+            assert!(swarm.kinds.contains(&f.fault.random_kind().unwrap()));
+        }
+        // Only the faults differ from the normal scenario.
+        let mut normal = generate_scenario(seed);
+        normal.faults = s.faults.clone();
+        assert_eq!(normal, s);
+    }
+    assert!(generate_swarm("nope", 0).is_err());
+}

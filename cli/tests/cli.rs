@@ -455,3 +455,77 @@ fn a_full_stdout_exits_with_2() {
         );
     }
 }
+
+#[test]
+fn a_swarm_failure_from_hunt_reproduces_with_run_and_shrink() {
+    let hunt = evocation(&[
+        "hunt",
+        "--app",
+        "lock-service",
+        "--seeds",
+        "0..300",
+        "--swarm",
+    ]);
+    assert_eq!(hunt.code, 1, "{}", hunt.stdout);
+    assert!(hunt.stdout.contains("(buggy, swarm)"), "{}", hunt.stdout);
+    let seed = line_starting(&hunt.stdout, "lowest failing seed: ")
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .to_string();
+    let args = format!("--app lock-service --variant buggy --seed {seed} --swarm");
+    let replay = line_starting(&hunt.stdout, "replay:");
+    assert_eq!(replay, format!("replay:  evocation run {args}"));
+    let shrink_hint = line_starting(&hunt.stdout, "shrink:");
+    assert_eq!(
+        shrink_hint,
+        format!("shrink:  evocation shrink {args} --out min.json")
+    );
+    let outcome = line_starting(&hunt.stdout, "outcome:");
+
+    // The hinted `run` reproduces the outcome exactly.
+    let args: Vec<&str> = args.split(' ').collect();
+    let run = evocation(&[&["run"], &args[..]].concat());
+    assert_eq!(run.code, 1, "{}", run.stdout);
+    assert_eq!(line_starting(&run.stdout, "outcome:"), outcome);
+    assert!(
+        run.stdout.contains(&format!("seed {seed}, swarm")),
+        "{}",
+        run.stdout
+    );
+
+    // The hinted `shrink` keeps the invariant, and its result replays to it.
+    let out = temp("swarm-min.json");
+    let shrink = evocation(&[&["shrink"], &args[..], &["--out", out.to_str().unwrap()]].concat());
+    assert_eq!(shrink.code, 1, "{}", shrink.stdout);
+    let shrunk = line_starting(&shrink.stdout, "shrunk:");
+    assert!(shrunk.contains("violation of no-stale-write"), "{shrunk}");
+    let replay = evocation(&[
+        "replay",
+        "--app",
+        "lock-service",
+        "--file",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(replay.code, 1);
+    assert!(line_starting(&replay.stdout, "outcome:").contains("violation of no-stale-write"));
+
+    // Without --swarm the same seed is a different scenario.
+    let normal = evocation(&["run", "--app", "lock-service", "--seed", &seed]);
+    assert_ne!(printed_hash(&normal.stdout), printed_hash(&run.stdout));
+}
+
+#[test]
+fn swarm_needs_a_seed_when_shrinking() {
+    let path = write_scenario("swarm-file.json", "buggy", 1);
+    let r = evocation(&[
+        "shrink",
+        "--app",
+        "lock-service",
+        "--file",
+        path.to_str().unwrap(),
+        "--swarm",
+    ]);
+    assert_eq!(r.code, 2, "{}", r.stdout);
+    assert!(r.stderr.contains("--seed"), "{}", r.stderr);
+}
