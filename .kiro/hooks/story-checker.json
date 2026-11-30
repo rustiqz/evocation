@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Story checker",
+      "trigger": "PostFileSave",
+      "description": "Check a saved scenario's story against the run it describes",
+      "matcher": "apps/[^/]+/scenarios/.*\\.json$",
+      "action": {
+        "type": "agent",
+        "prompt": "A scenario file was saved. Check its story against the run it describes.\n\n1. Look the file up in the gallery manifest in web/src/lib.rs.\n\n2. If it is in the manifest, replay it: `evocation replay --app <app> --variant <variant> --file <file> --trace <tmp>` (app and variant from the manifest, tmp a temp file). For every comment step that begins with a time, check that the trace has events at that time that match what the step claims.\n\n3. If it is not in the manifest (stale-appended.json and commit-unvouched.json are test-only: their bug flags are not CLI variants, so `evocation replay` cannot reproduce them), run `cargo test -p raft-kv` filtered to the tests that load the file (STALE_APPENDED_FILE or COMMIT_UNVOUCHED_FILE in apps/raft-kv/src/tests.rs). Say that the story itself was not trace-checked.\n\n4. Either way, also check that the second comment line's claim (the invariant and time, or \"passes\") matches the run.\n\nReport every step or claim that does not match."
+      }
+    }
+  ]
+}

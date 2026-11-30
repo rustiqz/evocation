@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Pre-PR check",
+      "trigger": "PreToolUse",
+      "description": "Before `gh pr create`: run check.sh, look for attribution lines, and check compare.mjs lists every variant. Blocks the PR on failure.",
+      "matcher": "shell",
+      "action": {
+        "type": "command",
+        "command": "sh .kiro/hooks/pre-pr-check.sh"
+      },
+      "timeout": 900
+    }
+  ]
+}
