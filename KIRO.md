@@ -66,6 +66,35 @@ Besides these, there are seeded random checks that are not proptest:
 - The linearizability pruning test compares verdicts before and after pruning on 100,000 random histories.
 - Every app test that runs hundreds of generated seeds works the same way: the seed is the random input, and a failure prints the seed that reproduces it.
 
+## Hooks
+
+Five hooks live in [`.kiro/hooks/`](.kiro/hooks/). Four are agent hooks on `PostFileSave`. The fifth is a `PreToolUse` command hook. The results below come from the session that committed them, with throwaway edits made on purpose to set each hook off.
+
+- **Core tests on save** (`core-tests-on-save.json`). Saving any Rust file under `core/src` makes Kiro run `cargo test -p evocation-core` and report failing tests, or say they pass. The core is what every app and front end relies on, so a break there should show up at once, not at the end of a milestone. Saving a throwaway `core/src/hook_probe.rs` fired it, and the core tests passed: the file was not in the module tree.
+- **Determinism guard** (`determinism-guard.json`). Saving a Rust file under `core/` or `apps/` makes Kiro review the change against `.kiro/steering/determinism.md`. It looks for a wall clock, ambient randomness, threads or real I/O, `HashMap`/`HashSet`, global state and floating point in decisions. `clippy.toml` catches some of these only when `./check.sh` runs; the hook also catches the ones clippy cannot see, as soon as the file is saved. On the same throwaway file, it reported the `HashMap` import and both uses (lines 2, 4 and 5).
+- **Spec consistency** (`spec-consistency.json`). Saving a file in `.kiro/specs/evocation/` makes Kiro check the three spec files against each other and the code:
+  - every requirement id cited in `tasks.md` and `design.md` exists in `requirements.md`;
+  - every ticked task's design section exists;
+  - every variant named in the spec exists in the code.
+
+  The spec is the source of truth for every prompt, and it had drifted once already (design section 16's shrink-seed list). A temporary task line citing `R99` was the only mismatch reported, and removing it made the check clean.
+- **Story checker** (`story-checker.json`). Saving a scenario file under `apps/*/scenarios/` makes Kiro check its story against the run it describes. It exists because of the seed 195 mistake (PR #12): a story was told from the trace of the shrunk run under the full seed's name.
+  - **Gallery files:** Kiro replays the file with the app and variant from the gallery manifest and checks every timed step, and the expected outcome on line 2, against the trace. Saving `figure-8.json` unchanged replayed it: every step matched its trace events, the violation came at 1.149 s, and `correct` passed.
+  - **Test-only files:** `stale-appended.json` and `commit-unvouched.json` cannot be replayed from the CLI, because their bug flags are not variants. Kiro runs the Rust tests that load them instead, and says the story was not trace-checked. For `stale-appended.json` the test passed (`leader-completeness` with the flag, `correct` passes). Its story and the 2.115 s on line 2 were not trace-checked.
+- **Pre-PR check** (`pre-pr-check.json`, `pre-pr-check.sh`). A `PreToolUse` command hook on shell commands, because Kiro hooks have no manual trigger. It does nothing unless the command contains `gh pr create`. Then it runs three checks, and if any fails it exits with code 2, which blocks the command and shows the reason to Kiro:
+  - `./check.sh` passes;
+  - no commit on `main..HEAD`, nor the PR title or body, contains an attribution line;
+  - `web/compare.mjs` lists every variant `evocation list` reports.
+
+  On a throwaway branch with one empty commit carrying an attribution line, `gh pr create --fill --dry-run` was blocked with:
+  ```
+  Pre-PR check failed; `gh pr create` was blocked:
+  - '…' or '…' found in a commit on main..HEAD or in the PR title/body
+  ```
+  (The two strings are elided here so that this file's own PR passes the check.) Run by hand with a variant removed from `compare.mjs`, the script also printed `- web/compare.mjs does not list raft-kv variant 'lease-reads'` and exited 2.
+
+  The first attempt did not fire. The matcher was the regex `execute_bash|shell|bash`, and `timeout` sat inside `action`, where the hook schema does not put it. With the matcher set to the `shell` tag and `timeout` moved to the hook, it fired.
+
 ## What worked and what did not
 
 **Worked**
