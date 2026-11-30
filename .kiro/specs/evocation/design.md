@@ -55,6 +55,12 @@ keeps shrinking effective.
   A message is also dropped if the destination is down.
 - Client traffic: same rules, no duplication. Self-sends: minimum delay, no faults.
 - `SetNet` fault: temporary config; the base config returns afterwards.
+- `SlowNode` fault (section 8): a message to or from a slow node takes `factor`
+  times the delay drawn for it (each copy of a duplicate too). The factor is
+  fixed when the message is sent: a window that opens or ends while it is in
+  flight does not change it. It multiplies the delays already drawn and makes
+  no extra random draws, so no stream shifts. If both ends are slow, the larger
+  factor applies. Clients are never slow; self-sends are not slowed.
 
 ## 7. Disk
 `durable` map plus an ordered `pending` op list. `fsync` applies pending. A crash
@@ -128,6 +134,24 @@ happen.
   `DiskWiped`.
 - A `Rollback` is ignored without a snapshot or if the node is down.
 - `with_random_faults` and `with_swarm_faults` never generate either fault.
+
+`SlowNode{node, duration, factor}` models fail-slow hardware (Gunawi et al.,
+"Fail-Slow at Scale", FAST 2018): a node that is alive but very slow, such as
+one with a dying disk or a bad network card. For `duration`, every message to
+or from the node takes `factor` times its normal delay (section 6). The node
+stays up and notices nothing else.
+- Trace events: `SlowStart{node, factor}` when a window opens, with that
+  window's factor, and `SlowEnd{node, factor}` when it ends, with the factor
+  that still applies (1 means normal speed).
+- **Overlapping windows** on one node: each window counts on its own, and the
+  largest factor among the open ones applies. When a window ends, its factor
+  leaves the set and the largest remaining one applies. For example, x3 from
+  1 s to 5 s and x10 from 2 s to 3 s give x3, then x10, then x3 again.
+- The windows belong to the hardware, so they also apply while the node is
+  down and go on across a crash and restart. A message to a down node is
+  dropped anyway.
+- A `SlowNode` on a node that does not exist, or with factor 0, is ignored.
+- `with_random_faults` and `with_swarm_faults` never generate it.
 
 **Swarm mode** (opt-in; Groce et al., "Swarm Testing", 2012). The six random
 kinds are `Crash`, `Pause`, `Partition`, `CutLink`, `ClockSkew` and `SetNet`.
@@ -264,6 +288,35 @@ The 100 ms is not a fix: any fault longer than that defeats it.
   variants use the same scenario for a given seed.
 - Lockers retry after 5-50 ms, which keeps the lock contended.
 
+**Slow nodes alone also open the gap.** A test (`tests.rs`) builds lock
+scenarios with no fault except 4 `SlowNode` windows. Each window has a random
+node, start, length (10 ms to 2 s) and factor (5 to 50), drawn from stream
+`(i, 1)` of the scenario domain; the normal faults use `(i, 0)`. On seeds
+0..500, 151 buggy seeds fail `no-stale-write`, the first on seed 3. Fenced
+passes all of them. A slow locker's write can leave before its lease ends and
+arrive after a newer holder wrote. Seed 3 shrinks to 2 slow windows and no
+other fault, and is in the web gallery as
+`apps/lock-service/scenarios/slow-node.json`. Windows and factors tried on
+seeds 0..500 (buggy failing seeds, first failing seed; fenced 0 in every
+row):
+
+| windows | factors | failing | first |
+|---|---|---|---|
+| 1 | 2-5 | 0 | none |
+| 4 | 2-5 | 0 | none |
+| 4 | 2-10 | 0 | none |
+| 4 | 2-20 | 11 | 153 |
+| 1 | 5-50 | 41 | 2 |
+| 2 | 5-50 | 89 | 2 |
+| **4** | **5-50** | **151** | **3** |
+| 8 | 5-50 | 157 | 3 |
+| 12 | 5-50 | 194 | 2 |
+| 4 | 10-100 | 252 | 3 |
+| 8 | 10-100 | 298 | 2 |
+
+So a few-times slowdown is absorbed by the grace and the safety margin, and a
+slowdown of tens of times is not.
+
 **Variants:** `buggy` (default): the resource accepts every write. `fenced`: the
 resource rejects a write whose token is lower than the highest it has accepted.
 The coordinator and locker are identical in both.
@@ -399,15 +452,17 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
   story off the page.
 - **Gallery files**: `apps/raft-kv/scenarios/figure-8.json` (hand-built) and
   the shrunk scenario of each pinned shrink seed of a shipped failing variant:
-  `apps/lock-service/scenarios/stale-write.json` (buggy 453) and
+  `apps/lock-service/scenarios/stale-write.json` (buggy 453),
+  `apps/lock-service/scenarios/slow-node.json` (buggy, the slow-nodes-only
+  scenario of seed 3, shrunk; section 12) and
   `apps/raft-kv/scenarios/` `stale-reads.json` (53), `amnesia.json` (17),
   `lying-fsync.json` (0) and `rollback.json` (19). `stale-appended.json` and
   `commit-unvouched.json` stay out: their bug flags exist only in tests.
 - **Pass rule**: each gallery file fails its own variant, and the app's
   correct servers show that the failure belongs to that variant:
   - `figure-8.json` and `stale-reads.json` pass on `correct`, and
-    `stale-write.json` passes on `fenced` (the lock service's correct
-    version; its default variant is `buggy`).
+    `stale-write.json` and `slow-node.json` pass on `fenced` (the lock
+    service's correct version; its default variant is `buggy`).
   - `amnesia.json`, `lying-fsync.json` and `rollback.json` belong to variants
     that run the correct servers in a broken environment, so `correct` cannot
     pass them. Instead `correct` gives the same outcome as the variant, and
@@ -492,7 +547,8 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
 - Random streams (domain `Scenario`, key `(i, k)`): fault `i` `(i, 0)`, op `i`
   `(i, 1)`, the `Cas` look-back of op `i` `(i, 2)`, `Amnesia` fault `i`
   `(i, 3)`, lying-disk window `i` and its crash `(i, 4)`, snapshot-and-rollback
-  pair `i` `(i, 5)`. No two draws share a stream. Swarm mode draws its random
+  pair `i` `(i, 5)`, and in the fail-slow test only, slow window `i`
+  `(i, 6)`. No two draws share a stream. Swarm mode draws its random
   faults from its own domain (section 8); the other keys are the same.
 - Limits: 1 to 16 nodes, `max_events` at most 200,000.
 
@@ -606,6 +662,20 @@ passes on `correct` (tests in `tests.rs`):
   cut drops the retries that would repair the follower's log. The next
   heartbeat vouches only for entries 1 to 4, and the buggy follower commits
   and applies its stale entry 6.
+
+**Slow nodes** (a test, not a variant). The correct servers, run on the
+normal scenario plus 4 `SlowNode` windows (random node, start, 10 ms to 2 s,
+factor 5 to 50, stream `(i, 6)`), pass seeds 0..500: no invariant fails and
+every history is linearizable. They answer more slowly. Time from invoke to
+answer, over answered operations only:
+
+| | without slow nodes | with slow nodes |
+|---|---|---|
+| all answers: mean, max | 63.6 ms, 2066.9 ms (44,118 answers) | 106.6 ms, 8644.5 ms (43,826) |
+| answers other than `NotLeader`: mean, max | 64.8 ms, 1952.9 ms (7,765) | 78.8 ms, 5875.9 ms (7,004) |
+
+Raft does not use time for safety, so slowness costs latency and some
+answers, never correctness.
 
 **Known limit:** clients do not retry or follow `hint`, so most ops are
 answered `NotLeader` (about 73% over seeds 0..10000), about 16% complete and
