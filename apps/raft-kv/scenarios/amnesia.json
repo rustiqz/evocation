@@ -1,0 +1,41 @@
+{
+  "comment": [
+    "A server comes back with an empty disk under the same identity (Raft KV, seed 17 shrunk to 7 faults and 6 ops).",
+    "Expected: amnesia fails leader-completeness at 5.063 s. The servers are the correct ones, so correct fails the same way; with its Amnesia faults removed, the file passes.",
+    "0.186 s: n3 wins term 1.",
+    "1.673 s: n3 commits index 5. By 1.693 s every server stores indexes 1-5 (term 1) and has applied them.",
+    "2.162 s: n0's disk is wiped (Amnesia). It restarts at 2.539 s with an empty log, term 0 and no vote.",
+    "2.388 s: n3 crashes normally, keeping its disk (indexes 1-5), and is down until 3.169 s.",
+    "2.603 s: n1 wins term 2 and appends its no-op as index 6 (term 2).",
+    "2.616 s: n2 stores index 6, and n4 at 2.620 s. n1 commits it at 2.638 s (3 of 5). n0, caught up by n1, stores it at 2.646 s.",
+    "2.830 s: A network storm starts and lasts until 3.827 s. n1 loses its leadership at 3.055 s, and no server wins an election again until 5.063 s.",
+    "3.075 s: n4's disk is wiped. It restarts empty at 5.013 s.",
+    "3.169 s: n3 restarts with its old log: indexes 1-5, last term 1.",
+    "3.840 s: n0's disk is wiped again. It is still down when the run ends.",
+    "3.915 s: n2's disk is wiped. It restarts empty at 4.842 s. Of the four servers that stored index 6, only n1 still has it.",
+    "5.029 s: n3 starts term 15. It receives votes from n4 at 5.054 s and n2 at 5.063 s: their empty logs are behind n3's. With its own vote n3 has 3 of 5 and becomes leader at 5.063 s without index 6, which was committed: leader-completeness fails."
+  ],
+  "seed": 17,
+  "nodes": 5,
+  "deadline": 5063034,
+  "max_events": 100000,
+  "net": {"delay_min": 1000, "delay_max": 20000, "drop_ppm": 0, "dup_ppm": 0},
+  "torn_writes": true,
+  "faults": [
+    {"at": 2162886, "fault": {"Amnesia": {"node": 0, "down_for": 376705}}},
+    {"at": 2388200, "fault": {"Crash": {"node": 3, "down_for": 780938}}},
+    {"at": 2416794, "fault": {"ClockSkew": {"node": 1, "jump_us": -200230, "rate_ppm": 817334}}},
+    {"at": 2830187, "fault": {"SetNet": {"config": {"delay_min": 1000, "delay_max": 200000, "drop_ppm": 200000, "dup_ppm": 100000}, "duration": 997593}}},
+    {"at": 3075720, "fault": {"Amnesia": {"node": 4, "down_for": 1938023}}},
+    {"at": 3840224, "fault": {"Amnesia": {"node": 0, "down_for": 1295503}}},
+    {"at": 3915641, "fault": {"Amnesia": {"node": 2, "down_for": 926776}}}
+  ],
+  "ops": [
+    {"at": 221793, "client": 0, "node": 1, "request": {"Get": {"key": "c"}}},
+    {"at": 707989, "client": 2, "node": 3, "request": {"Get": {"key": "a"}}},
+    {"at": 1001629, "client": 2, "node": 3, "request": {"Put": {"key": "b", "value": "v43"}}},
+    {"at": 1484686, "client": 2, "node": 3, "request": {"Cas": {"key": "a", "expected": "v81", "new": "v76"}}},
+    {"at": 1648683, "client": 2, "node": 3, "request": {"Put": {"key": "a", "value": "v51"}}},
+    {"at": 2910988, "client": 0, "node": 1, "request": {"Get": {"key": "c"}}}
+  ]
+}

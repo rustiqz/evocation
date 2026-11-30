@@ -190,6 +190,22 @@ Requirements R1.6 and R4.1, design sections 7, 8 and 17.
       `--swarm`
 - [x] R1.6 lists snapshot and rollback
 
+## Web scenarios (branch feat/web-scenarios)
+Requirement R6.2 (web playground), design sections 16 and 17.
+- [x] Gallery files: `figure-8.json` (comment rewritten, steps start with
+      their times) plus the shrunk scenarios of lock-service buggy 453 and
+      raft-kv stale-reads 53, amnesia 17, lying-fsync 0 and rollback 19, each
+      with a story checked against its own trace
+- [x] Manifest in `web/src/lib.rs` (`include_str!`), export `list_scenarios`
+- [x] Scenarios picker and story panel (click a step to jump; CLI replay
+      line); works at 360 px (checked in headless Chromium)
+- [x] Tests: each file fails its variant on the stated invariant and time,
+      steps are timed and in order, correct servers pass (or pass without the
+      environment faults); compare.mjs replays the gallery in wasm and CLI
+- [x] Steering: stories checked against exactly the run they describe
+- [x] Outputs of every variant unchanged on seeds 0..200 plus 453, with and
+      without `--swarm`
+
 ## Submit (Dec 3) - branch `feat/release`
 - [ ] README: what, why, live URL, quickstart, architecture, determinism rules,
       known limitations

@@ -1,7 +1,7 @@
 //! Browser playground wrapper (milestone M6).
 //!
-//! The page talks to Rust through four functions: [`list_apps`], [`hunt`],
-//! [`run`] and [`shrink`]. Each returns one JSON string, either
+//! The page talks to Rust through five functions: [`list_apps`],
+//! [`list_scenarios`], [`hunt`], [`run`] and [`shrink`]. Each returns one JSON string, either
 //! `{"ok": ...}` or `{"error": "..."}`, so JavaScript never has to catch a
 //! Rust error and bad input can never panic.
 //!
@@ -26,6 +26,60 @@ fn apps() -> Vec<AppSpec> {
     vec![lock_service::app(), raft_kv::app()]
 }
 
+/// One scenario of the gallery: a file in the repository, built into the
+/// wasm, with the app and variant it is meant for.
+struct GalleryFile {
+    app: &'static str,
+    variant: &'static str,
+    /// Path from the repository root, as `evocation replay --file` takes it.
+    path: &'static str,
+    json: &'static str,
+}
+
+/// The gallery manifest: every scenario the page offers, in this order. The
+/// deploy publishes only `web/static`, so the files are compiled in rather
+/// than fetched. Each file's `comment` array is its title, its expected
+/// outcome and its story (see the scenarios READMEs).
+macro_rules! gallery_file {
+    ($app:literal, $variant:literal, $path:literal) => {
+        GalleryFile {
+            app: $app,
+            variant: $variant,
+            path: $path,
+            json: include_str!(concat!("../../", $path)),
+        }
+    };
+}
+
+const GALLERY: [GalleryFile; 6] = [
+    gallery_file!(
+        "raft-kv",
+        "figure-8",
+        "apps/raft-kv/scenarios/figure-8.json"
+    ),
+    gallery_file!(
+        "lock-service",
+        "buggy",
+        "apps/lock-service/scenarios/stale-write.json"
+    ),
+    gallery_file!(
+        "raft-kv",
+        "stale-reads",
+        "apps/raft-kv/scenarios/stale-reads.json"
+    ),
+    gallery_file!("raft-kv", "amnesia", "apps/raft-kv/scenarios/amnesia.json"),
+    gallery_file!(
+        "raft-kv",
+        "lying-fsync",
+        "apps/raft-kv/scenarios/lying-fsync.json"
+    ),
+    gallery_file!(
+        "raft-kv",
+        "rollback",
+        "apps/raft-kv/scenarios/rollback.json"
+    ),
+];
+
 /// The most seeds one `hunt` call may check. The page hunts in chunks, so a
 /// call stays short and the page can show progress between chunks.
 const MAX_HUNT_COUNT: u32 = 10_000;
@@ -48,6 +102,15 @@ pub fn list_apps() -> String {
             })
         })
         .collect()))
+}
+
+/// The scenario gallery: `[{app, variant, name, title, path, comment,
+/// scenario}]`. `name` is the file name without `.json`, `title` the first
+/// comment line, `comment` all of them, and `scenario` the file's text, to be
+/// passed to [`run`] as is.
+#[wasm_bindgen]
+pub fn list_scenarios() -> String {
+    reply(gallery())
 }
 
 /// Check seeds `start..start + count` in order and report the lowest failing
@@ -83,6 +146,35 @@ fn reply(result: Result<Value, String>) -> String {
 }
 
 // ----- the work -----
+
+fn gallery() -> Result<Value, String> {
+    GALLERY
+        .iter()
+        .map(|file| {
+            let value: Value = serde_json::from_str(file.json)
+                .map_err(|e| format!("{}: bad scenario: {e}", file.path))?;
+            let comment = value["comment"]
+                .as_array()
+                .filter(|lines| lines.iter().all(Value::is_string) && !lines.is_empty())
+                .ok_or_else(|| format!("{}: no comment lines", file.path))?;
+            let name = file
+                .path
+                .rsplit('/')
+                .next()
+                .and_then(|f| f.strip_suffix(".json"))
+                .ok_or_else(|| format!("{}: not a .json path", file.path))?;
+            Ok(json!({
+                "app": file.app,
+                "variant": file.variant,
+                "name": name,
+                "title": comment[0],
+                "path": file.path,
+                "comment": comment,
+                "scenario": file.json,
+            }))
+        })
+        .collect()
+}
 
 fn hunt_seeds(app: &str, variant: &str, start: &str, count: u32) -> Result<Value, String> {
     let (app, variant) = resolve(app, variant)?;

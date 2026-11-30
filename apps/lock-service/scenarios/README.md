@@ -1,0 +1,12 @@
+# Lock service scenarios
+
+- `stale-write.json`: the shrunk scenario of seed 453 (one pause). A locker
+  paused past its lease writes with an old fencing token after newer holders.
+  It fails `buggy` (`no-stale-write`) and passes `fenced`:
+  `evocation replay --app lock-service --variant buggy --file apps/lock-service/scenarios/stale-write.json`
+
+The file's `comment` field is its title, its expected outcome, and its story
+step by step, each step starting with its time (floored to the millisecond).
+The simulator ignores that field. The story is checked against the trace of
+exactly this file, event by event. The web playground's Scenarios picker
+includes it (manifest in `web/src/lib.rs`).

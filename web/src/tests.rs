@@ -288,3 +288,159 @@ fn js_safe_turns_only_unsafe_integers_into_strings() {
         })
     );
 }
+
+// ----- the scenario gallery -----
+
+/// Microseconds as the gallery comments write them: seconds, floored to the
+/// millisecond ("2.161 s").
+fn millis(us: u64) -> String {
+    format!("{}.{:03} s", us / 1_000_000, us % 1_000_000 / 1000)
+}
+
+/// The time a story step begins with, in microseconds, if it begins with one.
+fn step_time(line: &str) -> Option<u64> {
+    let (time, _) = line.split_once(" s: ")?;
+    let (secs, ms) = time.split_once('.')?;
+    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+    if !(digits(secs, secs.len().max(1)) && digits(ms, 3)) {
+        return None;
+    }
+    Some(secs.parse::<u64>().ok()? * 1_000_000 + ms.parse::<u64>().ok()? * 1000)
+}
+
+/// The variant whose servers should pass a gallery file: the app's correct
+/// version of itself.
+fn passing_variant(app: &str) -> &'static str {
+    match app {
+        "lock-service" => "fenced",
+        _ => "correct",
+    }
+}
+
+#[test]
+fn list_scenarios_returns_the_manifest() {
+    let listed = ok(list_scenarios());
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), GALLERY.len());
+    for (entry, file) in listed.iter().zip(&GALLERY) {
+        assert_eq!(entry["app"], file.app);
+        assert_eq!(entry["variant"], file.variant);
+        assert_eq!(entry["path"], file.path);
+        assert_eq!(entry["scenario"], file.json);
+        assert_eq!(entry["title"], entry["comment"][0]);
+        assert!(
+            file.path
+                .ends_with(&format!("/{}.json", entry["name"].as_str().unwrap()))
+        );
+        // The app and variant exist, and the CLI can find the file.
+        resolve(file.app, file.variant).unwrap();
+        let on_disk = concat!(env!("CARGO_MANIFEST_DIR"), "/../");
+        assert_eq!(
+            std::fs::read_to_string(format!("{on_disk}{}", file.path)).unwrap(),
+            file.json
+        );
+    }
+    // Test-only bugs stay out of the gallery.
+    assert!(
+        GALLERY
+            .iter()
+            .all(|f| !f.path.contains("stale-appended") && !f.path.contains("commit-unvouched"))
+    );
+}
+
+#[test]
+fn every_gallery_file_fails_as_its_comment_says_and_tells_its_story_in_time_order() {
+    for file in &GALLERY {
+        let (app, variant) = resolve(file.app, file.variant).unwrap();
+        let value: Value = serde_json::from_str(file.json).unwrap();
+        let comment: Vec<&str> = value["comment"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l.as_str().unwrap())
+            .collect();
+        let path = file.path;
+
+        // Line 2: "Expected: <variant> fails <invariant> at <time>; ..."
+        let expected = comment[1]
+            .strip_prefix(&format!("Expected: {variant} fails "))
+            .unwrap_or_else(|| panic!("{path}: {}", comment[1]));
+        let (invariant, rest) = expected.split_once(" at ").unwrap();
+        let outcome = (app.check)(variant, file.json).unwrap();
+        let Outcome::Violation {
+            invariant: got,
+            time,
+            ..
+        } = &outcome
+        else {
+            panic!("{path}: {outcome:?}");
+        };
+        assert_eq!(got, invariant, "{path}");
+        assert!(
+            rest.starts_with(&millis(time.0)),
+            "{path}: {rest} vs {time:?}"
+        );
+
+        // Every later line is a step that begins with its time, in order, no
+        // later than the violation, which the last step reaches.
+        let times: Vec<u64> = comment[2..]
+            .iter()
+            .map(|line| step_time(line).unwrap_or_else(|| panic!("{path}: no time: {line}")))
+            .collect();
+        assert!(times.is_sorted(), "{path}: steps out of order");
+        assert!(
+            times.iter().all(|&t| t <= time.0),
+            "{path}: a step after the violation"
+        );
+        let last = comment.last().unwrap();
+        assert!(
+            last.contains(&millis(time.0)),
+            "{path}: the last step must reach the violation"
+        );
+
+        // The app's correct servers pass the file. For a variant that runs
+        // the correct servers in a broken environment, they fail it the same
+        // way, and pass once the faults that break the environment are gone.
+        let good = passing_variant(file.app);
+        if comment[1].ends_with(&format!("; {good} passes.")) {
+            assert_eq!(
+                (app.check)(good, file.json).unwrap(),
+                Outcome::Completed,
+                "{path}"
+            );
+        } else {
+            let kind = comment[1]
+                .split("with its ")
+                .nth(1)
+                .and_then(|r| r.split(" faults removed").next())
+                .unwrap_or_else(|| panic!("{path}: {}", comment[1]));
+            assert_eq!((app.check)(good, file.json).unwrap(), outcome, "{path}");
+            let mut fixed = value.clone();
+            let faults = fixed["faults"].as_array_mut().unwrap();
+            let before = faults.len();
+            faults.retain(|f| f["fault"].get(kind).is_none());
+            assert!(faults.len() < before, "{path}: no {kind} faults");
+            let fixed = fixed.to_string();
+            assert_eq!(
+                (app.check)(good, &fixed).unwrap(),
+                Outcome::Completed,
+                "{path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn step_times_are_read_exactly() {
+    assert_eq!(step_time("2.161 s: n0 crashes"), Some(2_161_000));
+    assert_eq!(step_time("0.000 s: start"), Some(0));
+    for bad in [
+        "2.16 s: x",
+        "s: x",
+        "2.161s: x",
+        "x 2.161 s: y",
+        "2.1610 s: x",
+    ] {
+        assert_eq!(step_time(bad), None, "{bad}");
+    }
+}

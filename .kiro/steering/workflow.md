@@ -22,6 +22,12 @@ inclusion: always
 - Never commit `CLAUDE.md`, `AGENTS.md` or other tool-specific folders.
   `.kiro/` is committed.
 
+## Stories
+- Every step-by-step story (PR descriptions, scenario comments, README,
+  write-up) is checked against the trace of exactly the run it describes, event
+  by event, with times, before it is written. Never tell a shrunk run's story
+  under the original seed's name.
+
 ## Done means
 - `./check.sh` passes, and new behaviour has tests.
 - New dependencies are only those named in the design.

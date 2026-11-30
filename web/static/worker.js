@@ -2,18 +2,18 @@
 // hunt or shrink never freezes the page. The page stops a job by terminating
 // this worker and starting a fresh one.
 //
-// Messages in:  { id, op: "list_apps" | "run" | "shrink", args: [...] }
+// Messages in:  { id, op: "list_apps" | "list_scenarios" | "run" | "shrink", args: [...] }
 //               { id, op: "hunt", args: { app, variant, start, count } }
 // Messages out: { id, progress: { checked, next } }   (hunt only)
 //               { id, reply }   reply is the wrapper's JSON text, unparsed
 
-import init, { list_apps, run, shrink, hunt } from "./pkg/evocation_web.js";
+import init, { list_apps, list_scenarios, run, shrink, hunt } from "./pkg/evocation_web.js";
 
 // Seeds per wrapper call while hunting: small enough for frequent progress.
 const CHUNK = 25;
 
 const ready = init();
-const simple = { list_apps, run, shrink };
+const simple = { list_apps, list_scenarios, run, shrink };
 
 self.onmessage = async ({ data: { id, op, args } }) => {
   try {

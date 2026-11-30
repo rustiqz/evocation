@@ -1,0 +1,39 @@
+{
+  "comment": [
+    "Servers restored from old disk snapshots lose committed entries (Raft KV, seed 19 shrunk to 9 faults and no ops).",
+    "Expected: rollback fails leader-completeness at 5.387 s. The servers are the correct ones, so correct fails the same way; with its Rollback faults removed, the file passes.",
+    "0.172 s: n1 wins term 1. It commits its no-op (index 1) at 0.184 s, and by 0.232 s every server has it.",
+    "0.863 s: A snapshot of n2's disk is taken: term 1, a vote for n1, log [1].",
+    "1.301 s: A partition cuts n0 and n3 off from the rest until 2.957 s. They campaign in rising terms without a majority.",
+    "2.306 s: A snapshot of n4's disk is taken: term 1, a vote for n1, log [1].",
+    "2.736 s: A snapshot of n3's disk is taken: term 8, log [1].",
+    "2.852 s: n3 is rolled back to that snapshot. It is down until 4.558 s.",
+    "3.159 s: n0 wins term 10 with votes from n2 (received at 3.157 s) and n4 (3.159 s), and appends its no-op as index 2 (term 10).",
+    "3.184 s: n0 commits index 2. By 3.228 s n4, n2 and n1 hold it too.",
+    "3.390 s: n4 is rolled back to its term-1 snapshot. It is down until 4.995 s.",
+    "3.605 s: A second partition (until 3.898 s) and a network storm (3.939 s to 5.291 s) unsettle elections.",
+    "4.356 s: n2 is rolled back to its term-1 snapshot. It restarts at 4.488 s with term 1, a vote for n1 and log [1]. Now only n0 and n1 hold index 2.",
+    "4.558 s: n3 restarts with term 8 and log [1].",
+    "4.763 s: n1 wins term 14, but loses it at 4.889 s.",
+    "4.995 s: n4 restarts with term 1, a vote for n1 and log [1].",
+    "5.365 s: n4 starts term 18 with log [1]. It receives votes from n2 at 5.384 s and n3 at 5.387 s, whose logs are no longer than its own. With its own vote n4 has 3 of 5 and becomes leader at 5.387 s without index 2, which was committed: leader-completeness fails."
+  ],
+  "seed": 19,
+  "nodes": 5,
+  "deadline": 5387439,
+  "max_events": 100000,
+  "net": {"delay_min": 1000, "delay_max": 20000, "drop_ppm": 0, "dup_ppm": 0},
+  "torn_writes": true,
+  "faults": [
+    {"at": 863490, "fault": {"DiskSnapshot": {"node": 2}}},
+    {"at": 1301081, "fault": {"Partition": {"group": [1, 2, 4], "duration": 1656503}}},
+    {"at": 2306613, "fault": {"DiskSnapshot": {"node": 4}}},
+    {"at": 2736949, "fault": {"DiskSnapshot": {"node": 3}}},
+    {"at": 2852512, "fault": {"Rollback": {"node": 3, "down_for": 1705789}}},
+    {"at": 3390124, "fault": {"Rollback": {"node": 4, "down_for": 1605789}}},
+    {"at": 3605043, "fault": {"Partition": {"group": [1, 2, 4], "duration": 293721}}},
+    {"at": 3939260, "fault": {"SetNet": {"config": {"delay_min": 1000, "delay_max": 200000, "drop_ppm": 200000, "dup_ppm": 100000}, "duration": 1351989}}},
+    {"at": 4356219, "fault": {"Rollback": {"node": 2, "down_for": 131867}}}
+  ],
+  "ops": []
+}
