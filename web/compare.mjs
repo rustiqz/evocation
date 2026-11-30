@@ -4,7 +4,10 @@
 // 453, the wasm build and `evocation run` must report the same outcome and
 // trace hash. For the listed shrink seeds (lock-service buggy 11 and 453,
 // raft-kv stale-reads 53, amnesia 17, lying-fsync 0 and rollback 19), the
-// shrunk scenarios must be identical.
+// shrunk scenarios must be identical. Every file of the scenario gallery
+// (`list_scenarios`) must replay to the same outcome and trace hash in the
+// wasm build and with `evocation replay --file`, and a gallery file shrunk
+// from one of those seeds must equal the shrunk scenario (its "comment" aside).
 // Exits 1 on any mismatch, 2 if something cannot run at all.
 //
 // Usage: node web/compare.mjs [path/to/pkg] [path/to/evocation]
@@ -119,6 +122,7 @@ async function main() {
     await compareRuns(app, variants);
     for (const { variant, seeds } of shrinks) await compareShrinks(app, variant, seeds);
   }
+  await compareGallery();
 
   const took = ((performance.now() - began) / 1000).toFixed(1);
   if (mismatches > 0) {
@@ -157,7 +161,33 @@ async function compareShrinks(app, variant, seeds) {
     }
     console.log(`${app} shrink ${variant} seed ${seed}: faults ${small.before.faults.length} -> ` +
       `${small.after.faults.length} (cli: ${line(stdout, "faults:   ")})`);
+    // The gallery file shrunk from this seed, if any, is this scenario.
+    for (const item of gallery()) {
+      const file = JSON.parse(item.scenario);
+      if (item.app !== app || item.variant !== variant || String(file.seed) !== seed) continue;
+      delete file.comment;
+      const want = JSON.stringify(JSON.parse(small.scenario));
+      if (JSON.stringify(file) !== want) mismatch(`gallery file ${item.path}`, JSON.stringify(file), want);
+      else console.log(`  gallery file ${item.path} is this shrunk scenario`);
+    }
   }
+}
+
+// The scenario gallery, as the page gets it.
+const gallery = () => ok(wasm.list_scenarios());
+
+async function compareGallery() {
+  const items = gallery();
+  await inParallel(items, async ({ app, variant, path, scenario }) => {
+    const stdout = await evocation(["replay", "--app", app, "--variant", variant, "--file", path]);
+    const report = ok(wasm.run(app, variant, scenario));
+    const outcome = describe(report.outcome);
+    const cliOutcome = line(stdout, "outcome: ");
+    if (outcome !== cliOutcome) mismatch(`outcome, gallery ${path}`, outcome, cliOutcome);
+    const cliHash = line(stdout, "trace:   ").match(/hash ([0-9a-f]{16})$/)?.[1];
+    if (report.trace_hash !== cliHash) mismatch(`trace hash, gallery ${path}`, report.trace_hash, cliHash);
+  });
+  console.log(`gallery: ${items.length} scenario files replayed (${items.map((i) => i.path).join(", ")})`);
 }
 
 main().catch((e) => {
