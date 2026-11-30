@@ -238,7 +238,8 @@ fn fault_end(f: &TimedFault) -> Time {
         | Fault::CutLink { duration, .. }
         | Fault::SetNet { duration, .. }
         | Fault::LyingDisk { duration, .. } => *duration,
-        Fault::ClockSkew { .. } => Duration(0),
+        Fault::Rollback { down_for, .. } => *down_for,
+        Fault::ClockSkew { .. } | Fault::DiskSnapshot { .. } => Duration(0),
     };
     f.at + length
 }
@@ -1246,6 +1247,7 @@ fn a_swarm_scenario_swaps_only_the_random_faults() {
             let extra = match variant {
                 AMNESIA => with_amnesia(plain, AMNESIA_FAULTS).faults,
                 LYING_FSYNC => with_lying_disks(plain, LYING_WINDOWS).faults,
+                ROLLBACK => with_rollbacks(plain, ROLLBACK_PAIRS, ROLLBACK_GAP).faults,
                 _ => Vec::new(),
             };
             let mut rest = s.faults.clone();
@@ -1263,4 +1265,119 @@ fn a_swarm_scenario_swaps_only_the_random_faults() {
             }
         }
     }
+}
+
+// ----- the rollback variant -----
+
+#[test]
+fn rollback_adds_snapshot_and_rollback_pairs_and_nothing_else() {
+    for swarm in [false, true] {
+        for seed in [0, 19, 453] {
+            let plain = scenario_with(seed, swarm);
+            let json = if swarm {
+                generate_swarm(ROLLBACK, seed)
+            } else {
+                generate(ROLLBACK, seed)
+            };
+            let s: Scenario<Request> = serde_json::from_str(&json.unwrap()).unwrap();
+            assert_eq!(s.ops, plain.ops);
+            let explicit = |f: &TimedFault| {
+                matches!(f.fault, Fault::DiskSnapshot { .. } | Fault::Rollback { .. })
+            };
+            let (pairs, rest): (Vec<_>, Vec<_>) = s.faults.into_iter().partition(explicit);
+            assert_eq!(rest, plain.faults, "seed {seed}, swarm {swarm}");
+            // The same pairs in both modes, each rollback after its snapshot
+            // of the same node, by 1 to 5 s.
+            let expected = with_rollbacks(
+                Scenario::new(seed, NODES, DEADLINE),
+                ROLLBACK_PAIRS,
+                ROLLBACK_GAP,
+            );
+            assert_eq!(pairs, expected.faults);
+            for i in 0..ROLLBACK_PAIRS {
+                let mut r = rng::stream(seed, Domain::Scenario, i, 5);
+                let at = rng::between(&mut r, 0, DEADLINE.0);
+                let node = NodeId(rng::between(&mut r, 0, NODES as u64 - 1) as u32);
+                let snapshot = pairs
+                    .iter()
+                    .find(|f| f.at.0 == at && f.fault == Fault::DiskSnapshot { node });
+                let rollback = pairs.iter().find(|f| {
+                    matches!(f.fault, Fault::Rollback { node: n, .. } if n == node)
+                        && (at + ROLLBACK_GAP.0..=at + ROLLBACK_GAP.1).contains(&f.at.0)
+                });
+                assert!(
+                    snapshot.is_some() && rollback.is_some(),
+                    "seed {seed}, pair {i}"
+                );
+            }
+        }
+    }
+    // The servers are the correct ones.
+    let json = generate(ROLLBACK, 7).unwrap();
+    assert_eq!(
+        run(ROLLBACK, &json).unwrap().trace_hash,
+        run_with(CORRECT, parse(&json).unwrap()).unwrap().trace_hash
+    );
+}
+
+/// With variant `rollback`, every failing seed in 0..500 and its invariant.
+fn rollback_failures() -> Vec<(u64, String)> {
+    (0..500)
+        .filter_map(|seed| {
+            let outcome = check(ROLLBACK, &generate(ROLLBACK, seed).unwrap()).unwrap();
+            match outcome {
+                Outcome::Completed => None,
+                Outcome::Violation { invariant, .. } if invariant != "linearizability-unknown" => {
+                    Some((seed, invariant))
+                }
+                other => panic!("seed {seed}: {other:?}"),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_rollback_breaks_correct_servers_and_the_invariants_notice() {
+    let failures = rollback_failures();
+    println!(
+        "rollback: {} of 500 seeds fail: {failures:?}",
+        failures.len()
+    );
+    // Pinned for this build (12 pairs, gap 1 to 5 s): 27 seeds, first 19.
+    assert_eq!(failures.len(), 27);
+    assert_eq!(failures[0], (19, LEADER_COMPLETENESS.to_string()));
+    let others: Vec<(u64, &str)> = failures
+        .iter()
+        .filter(|(_, inv)| inv != LEADER_COMPLETENESS)
+        .map(|(seed, inv)| (*seed, inv.as_str()))
+        .collect();
+    assert_eq!(
+        others,
+        [
+            (195, ELECTION_SAFETY),
+            (427, STATE_MACHINE_SAFETY),
+            (487, STATE_MACHINE_SAFETY)
+        ]
+    );
+}
+
+#[test]
+fn shrinking_a_rollback_failure_keeps_a_rollback_and_the_invariant() {
+    let big = scenario_of(ROLLBACK, 19, false);
+    let small = shrink_with(CORRECT, &big).unwrap();
+    let outcome = check_with(CORRECT, small.clone()).unwrap();
+    assert_eq!(violated(&outcome), Some(LEADER_COMPLETENESS));
+    let is_rollback = |f: &TimedFault| matches!(f.fault, Fault::Rollback { .. });
+    assert!(small.faults.iter().any(is_rollback));
+    // Without the rollbacks the same scenario passes (snapshots alone are
+    // invisible to the servers).
+    let mut kept = small.clone();
+    kept.faults.retain(|f| !is_rollback(f));
+    assert_eq!(check_with(CORRECT, kept).unwrap(), Outcome::Completed);
+    println!(
+        "rollback seed 19 shrinks to {} faults and {} ops: {:#?}",
+        small.faults.len(),
+        small.ops.len(),
+        small.faults
+    );
 }

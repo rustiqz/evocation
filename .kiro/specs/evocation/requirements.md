@@ -27,7 +27,9 @@ of distributed algorithms. Deadline: Dec 4, 2026, 2:00 PM PT (Kiroween, Skeleton
   A crash loses pending ops, or keeps a seeded prefix in torn mode.
 - R1.6 Faults: crash/restart, pause/resume, partition/heal, clock skew, network change,
   amnesia (restart with an empty disk under the same identity), lying disk (for
-  a while `fsync` returns but saves nothing). Amnesia and lying disk are never
+  a while `fsync` returns but saves nothing), disk snapshot and rollback
+  (restart from an old copy of the durable state, as after restoring a backup
+  or VM snapshot). Amnesia, lying disk, snapshot and rollback are never
   generated at random; an app adds them explicitly.
 - R1.7 All randomness derives from the seed.
 - R1.8 Determinism test: run a seed twice, assert identical traces.

@@ -115,6 +115,14 @@ pub enum Event {
         node: NodeId,
         unsaved: usize,
     },
+    /// A `DiskSnapshot` copied the node's durable disk state.
+    DiskSnapshot {
+        node: NodeId,
+    },
+    /// A `Rollback` restored the node's last snapshot. Logged after its crash.
+    DiskRolledBack {
+        node: NodeId,
+    },
     /// A `LyingDisk` window opened: from now on `fsync` saves nothing.
     LyingDiskStart {
         node: NodeId,

@@ -144,16 +144,24 @@ fn amnesia_on_a_down_node_is_ignored() {
 }
 
 #[test]
-fn generated_scenarios_never_contain_amnesia_or_lying_disks() {
+fn generated_scenarios_never_contain_explicit_only_faults() {
     for nodes in 1..=5 {
         for seed in 0..200 {
-            let s = Scenario::<()>::new(seed, nodes, Time(10_000_000)).with_random_faults(30);
-            assert!(
-                !s.faults
-                    .iter()
-                    .any(|f| matches!(f.fault, Fault::Amnesia { .. } | Fault::LyingDisk { .. })),
-                "seed {seed}, {nodes} nodes"
-            );
+            let quiet = || Scenario::<()>::new(seed, nodes, Time(10_000_000));
+            let normal = quiet().with_random_faults(30);
+            let swarm = quiet().with_swarm_faults();
+            for f in normal.faults.iter().chain(&swarm.faults) {
+                assert!(
+                    !matches!(
+                        f.fault,
+                        Fault::Amnesia { .. }
+                            | Fault::LyingDisk { .. }
+                            | Fault::DiskSnapshot { .. }
+                            | Fault::Rollback { .. }
+                    ),
+                    "seed {seed}, {nodes} nodes: {f:?}"
+                );
+            }
         }
     }
 }
@@ -309,4 +317,132 @@ fn lying_disk_on_a_down_node_is_ignored() {
     let (data, events) = syncer_run(1000, vec![(50, crash(500)), (60, lying(5000))]);
     assert_eq!(data, Some(vec![7]));
     assert_eq!(events, ["crash", "fsync"]);
+}
+
+/// Every 100 ms: counts up, saves the count as "a" with an fsync, then writes
+/// it as "b" without one (so "b" is always pending between handlers). After a
+/// restart it carries on from the saved "a" and notes where it started.
+#[derive(Default)]
+struct Ticker {
+    count: u8,
+}
+
+impl Node for Ticker {
+    type Msg = ();
+    type Timer = ();
+    type Request = ();
+    type Response = ();
+    fn on_start(&mut self, ctx: &mut Ctx<Self>) {
+        ctx.set_timer(Duration::millis(100), ());
+    }
+    fn on_restart(&mut self, ctx: &mut Ctx<Self>) {
+        self.count = ctx.disk().read("a").map_or(0, |a| a[0]);
+        ctx.note(format!("restored {}", self.count));
+        ctx.set_timer(Duration::millis(100), ());
+    }
+    fn on_message(&mut self, _: &mut Ctx<Self>, _: NodeId, _: ()) {}
+    fn on_request(&mut self, _: &mut Ctx<Self>, _: RequestId, _: ()) {}
+    fn on_timer(&mut self, ctx: &mut Ctx<Self>, _: ()) {
+        self.count += 1;
+        ctx.disk().write("a", vec![self.count]);
+        ctx.disk().fsync();
+        ctx.disk().write("b", vec![self.count]);
+        ctx.set_timer(Duration::millis(100), ());
+    }
+}
+
+/// Run one `Ticker` until `deadline` ms with faults at the given ms; return
+/// its durable "a" and "b" and the snapshot, rollback and note events.
+fn ticker_run(
+    deadline: u64,
+    faults: Vec<(u64, Fault)>,
+) -> (Option<Vec<u8>>, Option<Vec<u8>>, Vec<String>) {
+    let mut s = Scenario::<()>::new(0, 1, Time(deadline * 1000));
+    s.faults = faults
+        .into_iter()
+        .map(|(at, fault)| TimedFault {
+            at: Time(at * 1000),
+            fault,
+        })
+        .collect();
+    let mut sim = Simulation::new(s, |_, _| Ticker::default());
+    sim.run();
+    let disk = sim.disk(NodeId(0)).unwrap();
+    let (a, b) = (disk.read_durable("a"), disk.read_durable("b"));
+    let events = sim
+        .trace()
+        .entries
+        .iter()
+        .filter_map(|e| match &e.event {
+            Event::DiskSnapshot { .. } => Some("snapshot".to_string()),
+            Event::DiskRolledBack { .. } => Some("rolled back".into()),
+            Event::Crash { .. } => Some("crash".into()),
+            Event::Note { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    (a.map(<[u8]>::to_vec), b.map(<[u8]>::to_vec), events)
+}
+
+fn snapshot() -> Fault {
+    Fault::DiskSnapshot { node: NodeId(0) }
+}
+
+fn rollback(down_ms: u64) -> Fault {
+    Fault::Rollback {
+        node: NodeId(0),
+        down_for: Duration::millis(down_ms),
+    }
+}
+
+#[test]
+fn a_rollback_restores_the_snapshot_exactly() {
+    // Ticks at 100..500 ms save 1..5. At 350 ms the durable state is a = 3
+    // and b = 2 (b = 3 is still pending, so the snapshot leaves it out). The
+    // rollback at 550 ms brings exactly that back, though a = 5 and b = 4
+    // were durable by then.
+    let (a, b, events) = ticker_run(560, vec![(350, snapshot()), (550, rollback(1000))]);
+    assert_eq!((a, b), (Some(vec![3]), Some(vec![2])));
+    assert_eq!(events, ["snapshot", "crash", "rolled back"]);
+    // After the restart the node carries on from the old state.
+    let (a, _, events) = ticker_run(800, vec![(350, snapshot()), (550, rollback(50))]);
+    assert_eq!(events, ["snapshot", "crash", "rolled back", "restored 3"]);
+    assert_eq!(a, Some(vec![5])); // ticks at 700 and 800 ms: 4, 5
+}
+
+#[test]
+fn a_rollback_without_a_snapshot_or_on_a_down_node_is_ignored() {
+    let (a, _, events) = ticker_run(560, vec![(350, rollback(1000))]);
+    assert_eq!(a, Some(vec![5]));
+    assert!(events.is_empty(), "{events:?}");
+    // Down from 320 to 820 ms: the rollback at 400 ms does nothing.
+    let crash = Fault::Crash {
+        node: NodeId(0),
+        down_for: Duration::millis(500),
+    };
+    let (a, _, events) = ticker_run(
+        1000,
+        vec![(150, snapshot()), (320, crash), (400, rollback(10))],
+    );
+    assert_eq!(events, ["snapshot", "crash", "restored 3"]);
+    assert_eq!(a, Some(vec![4])); // tick at 920 ms
+}
+
+#[test]
+fn a_snapshot_ignores_pending_writes_even_in_a_lying_window() {
+    // Lying from 250 to 450 ms: the ticks at 300 and 400 ms only seem saved,
+    // so the snapshot at 420 ms holds the last honest save (a = 2, b = 1).
+    let faults = vec![
+        (
+            250,
+            Fault::LyingDisk {
+                node: NodeId(0),
+                duration: Duration::millis(200),
+            },
+        ),
+        (420, snapshot()),
+        (550, rollback(1000)),
+    ];
+    let (a, b, _) = ticker_run(560, faults);
+    assert_eq!((a, b), (Some(vec![2]), Some(vec![1])));
 }

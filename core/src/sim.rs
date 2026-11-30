@@ -599,6 +599,20 @@ impl<N: Node> Simulation<N> {
                     self.queue.push(self.now + down_for, Pending::Restart(node));
                 }
             }
+            Fault::DiskSnapshot { node } if exists(node) => {
+                self.slots[node.0 as usize].disk.take_snapshot();
+                self.log(Event::DiskSnapshot { node });
+            }
+            Fault::Rollback { node, down_for } if exists(node) => {
+                let slot = &self.slots[node.0 as usize];
+                if slot.node.is_some() && slot.disk.has_snapshot() {
+                    // A normal crash first, then the old state goes back in.
+                    self.crash(node);
+                    self.slots[node.0 as usize].disk.roll_back();
+                    self.log(Event::DiskRolledBack { node });
+                    self.queue.push(self.now + down_for, Pending::Restart(node));
+                }
+            }
             Fault::LyingDisk { node, duration } if exists(node) => {
                 // The window belongs to the disk, so it outlasts a crash
                 // that happens inside it.

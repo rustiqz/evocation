@@ -70,16 +70,32 @@ the ops stay pending and reads still see them. The trace logs
 a seeded prefix kept in torn mode. The first honest `fsync` after the window
 saves everything still pending. The window belongs to the disk, so it goes on
 across a crash and restart inside it (and across an `Amnesia` wipe).
+
+**Snapshot and rollback.** `take_snapshot` (crate-private, used by
+`DiskSnapshot`) copies the durable data only, as a backup or VM snapshot of
+the disk would. Pending ops are not durable, so they are not in it, and that
+includes writes a lying `fsync` left pending: a snapshot taken in a lying
+window holds the last honestly saved state. A later snapshot replaces the
+earlier one. `roll_back` (used by `Rollback`) makes the durable data exactly
+the snapshot and drops anything pending. The snapshot is kept, so the same
+one can be restored again. How it combines with the other disk faults:
+- `Amnesia` wipes the disk but not the snapshot, which is stored elsewhere.
+  A later `Rollback` restores it.
+- A `Rollback` does not open or close a lying window. The window belongs to
+  the disk and goes on after the restore.
+- With torn writes, the crash before a rollback may keep a prefix of the
+  pending ops. The restore then replaces all durable data anyway.
 **Known limitation:** the window of an in-flight asynchronous fsync is not modelled.
 `write_json`/`read_json` are helpers; serialized types must not contain HashMap.
 
 ## 8. Faults
 `Crash{node, down_for}`, `Pause{node, duration}`, `Partition{group, duration}`,
 `ClockSkew{node, jump_us, rate_ppm}`, `SetNet{config, duration}`,
-`Amnesia{node, down_for}`, `LyingDisk{node, duration}`. Each fault carries its
-own end, so removing one item removes the whole fault. Crashing a down node,
-wiping a down node, opening a lying-disk window on a down node and pausing a
-paused or down node do nothing.
+`Amnesia{node, down_for}`, `LyingDisk{node, duration}`, `DiskSnapshot{node}`,
+`Rollback{node, down_for}`. Each fault carries its own end, so removing one
+item removes the whole fault. Crashing a down node, wiping a down node,
+opening a lying-disk window on a down node, rolling back a down node or one
+with no snapshot, and pausing a paused or down node do nothing.
 
 `Amnesia` models a fault Raft assumes never happens: a node comes back with an
 empty disk under the same identity (a replaced disk, a wiped data directory).
@@ -97,6 +113,21 @@ disk lies (section 7). Trace events: `LyingDiskStart{node}` when the disk
 starts lying, `FsyncLied{node, unsaved}` for each lying `fsync`, and
 `LyingDiskEnd{node}` when the last open window on that disk ends. Like
 `Amnesia`, `with_random_faults` never generates it.
+
+`DiskSnapshot` and `Rollback` model a node restored from an old backup or VM
+snapshot. It comes back under the same identity with an old but plausible
+state (an old term, an old vote, a shorter log), which Raft assumes cannot
+happen.
+- `DiskSnapshot{node}` copies the node's durable disk state (section 7) and
+  logs `DiskSnapshot{node}`. Nothing else happens and the node does not
+  notice. It also works on a down node, whose disk is still there.
+- `Rollback{node, down_for}` crashes the node exactly as `Crash` does,
+  replaces its durable state with its last snapshot, logs
+  `DiskRolledBack{node}` and restarts the node after `down_for`. The trace
+  order is the crash's own events, then `DiskRolledBack`, as for
+  `DiskWiped`.
+- A `Rollback` is ignored without a snapshot or if the node is down.
+- `with_random_faults` and `with_swarm_faults` never generate either fault.
 
 **Swarm mode** (opt-in; Groce et al., "Swarm Testing", 2012). The six random
 kinds are `Crash`, `Pause`, `Partition`, `CutLink`, `ClockSkew` and `SetNet`.
@@ -361,7 +392,8 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
   seeds 0..200 plus 453 for every variant of both apps. It fails on any
   difference in outcome or trace hash, and on any difference in the shrunk
   scenarios for lock-service `buggy` seeds 11 and 453, raft-kv `stale-reads`
-  seed 53, raft-kv `amnesia` seed 17 and raft-kv `lying-fsync` seed 0.
+  seed 53, raft-kv `amnesia` seed 17, raft-kv `lying-fsync` seed 0 and
+  raft-kv `rollback` seed 19.
 - `check.sh` also builds `evocation-web` for `wasm32-unknown-unknown`.
 - GitHub Actions: on pull requests run `check.sh`, build the wasm and run
   `compare.mjs`; on push to `main` do the same and deploy `web/static/` to
@@ -390,10 +422,12 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
 - Variants: `correct` (the default, every bug off), `stale-reads` (the
   `stale_reads` flag, below) and `amnesia` (correct servers, broken
   environment, below), `lying-fsync` (correct servers, lying disks, below)
-  and `figure-8` (the `commit_old_terms_by_count` flag, below). `correct`,
+  `figure-8` (the `commit_old_terms_by_count` flag, below) and `rollback`
+  (correct servers restored from old snapshots, below). `correct`,
   `stale-reads` and `figure-8` get the same scenario for a seed; `amnesia`
   gets that scenario plus 6 `Amnesia` faults, `lying-fsync` plus 8 lying-disk
-  windows, each with a crash inside it.
+  windows, each with a crash inside it, `rollback` plus 12 snapshot-and-rollback
+  pairs. Swarm mode (`generate_swarm`) adds the same extra faults.
 - Timing: election timeout 150-300 ms (drawn anew each time), heartbeat
   every 50 ms, at most 4 entries per AppendEntries (small on purpose, so a
   follower that is behind catches up over several rounds).
@@ -406,8 +440,9 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
   absence if there were none.
 - Random streams (domain `Scenario`, key `(i, k)`): fault `i` `(i, 0)`, op `i`
   `(i, 1)`, the `Cas` look-back of op `i` `(i, 2)`, `Amnesia` fault `i`
-  `(i, 3)`, lying-disk window `i` and its crash `(i, 4)`. No two draws share
-  a stream.
+  `(i, 3)`, lying-disk window `i` and its crash `(i, 4)`, snapshot-and-rollback
+  pair `i` `(i, 5)`. No two draws share a stream. Swarm mode draws its random
+  faults from its own domain (section 8); the other keys are the same.
 - Limits: 1 to 16 nodes, `max_events` at most 200,000.
 
 **Deliberate bugs.** A `Bugs` struct of flags, all off in `correct`, each
@@ -463,6 +498,31 @@ failures are `leader-completeness`. With 8, seeds 0, 15, 19, 61, 94, 139 and
 293 fail; seed 0 shrinks from 28 faults and 100 ops to 12 faults (one
 `LyingDisk`) and 1 op, and still fails `leader-completeness`. Without the
 `LyingDisk` fault the shrunk scenario passes.
+
+**`rollback`:** the correct servers, run on the normal scenario for the seed
+plus 12 pairs. Each pair is a `DiskSnapshot` of a random node at a random
+time and, 1 to 5 s later, a `Rollback` of the same node, down for 10 ms to
+2 s. A rollback past the deadline does not happen. The pairs come from their
+own streams, so the normal faults and the ops are the same as for `correct`.
+The servers do nothing special. A restored server reloads the term, vote and
+log it had at the snapshot and carries on as if nothing happened. It forgets
+any vote it cast and any entry it stored since. Unlike an `amnesia` server it
+looks healthy: its log is not empty, so it can still win elections. It can
+also vote again in a term it already voted in, once it hears that term again.
+Pairs and gaps tried on seeds 0..500 (failing seeds, first failing seed):
+
+| gap | 1 pair | 2 | 4 | 6 | 8 | 10 | 12 | 16 |
+|---|---|---|---|---|---|---|---|---|
+| 0.1-1 s | 0 | 0 | 1, 440 | 10, 100 | 10, 3 | | | |
+| 0.1-3 s | 0 | 0 | 4, 41 | 7, 41 | 8, 6 | | | |
+| 1-5 s | 3, 74 | 3, 74 | 8, 74 | 8, 219 | 12, 48 | 21, 33 | **27, 19** | 43, 16 |
+| 2-6 s | | | 4, 4 | | 15, 33 | | 30, 15 | |
+
+With 12 pairs and a 1-5 s gap, 27 seeds fail: 24 `leader-completeness`,
+seed 195 `election-safety`, and seeds 427 and 487 `state-machine-safety`.
+The first, seed 19, shrinks from 36 faults and 100 ops to 9 faults (3
+rollbacks) and no ops. It still fails `leader-completeness`, and it passes
+without its rollbacks.
 
 **`commit_old_terms_by_count`:** in `advance_commit`, a leader commits the
 highest index stored on a majority even if that entry is from an older term.

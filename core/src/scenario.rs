@@ -24,6 +24,15 @@ pub enum Fault {
     /// Postgres "fsyncgate"). The next honest `fsync` saves them. Ignored if
     /// the node is down. `with_random_faults` never generates it.
     LyingDisk { node: NodeId, duration: Duration },
+    /// Copy the node's durable disk state, as a backup or VM snapshot would.
+    /// Nothing else happens and the node does not notice. Works on a down
+    /// node too (its disk is still there). Never randomly generated.
+    DiskSnapshot { node: NodeId },
+    /// Restore the node from its last `DiskSnapshot`: crash it as `Crash`
+    /// does, replace its durable state with the snapshot, restart it after
+    /// `down_for` under the same identity. Ignored without a snapshot or if
+    /// the node is down. Never randomly generated.
+    Rollback { node: NodeId, down_for: Duration },
     /// Freeze a node (think GC pause). Its events wait. Ignored if down or paused.
     Pause { node: NodeId, duration: Duration },
     /// Cut `group` off from all other nodes, in both directions.
@@ -219,7 +228,8 @@ impl FaultKind {
 
 impl Fault {
     /// The kind, for faults the random generators can produce; `None` for
-    /// `Amnesia` and `LyingDisk`, which an app adds explicitly.
+    /// `Amnesia`, `LyingDisk`, `DiskSnapshot` and `Rollback`, which an app
+    /// adds explicitly.
     pub fn random_kind(&self) -> Option<FaultKind> {
         match self {
             Fault::Crash { .. } => Some(FaultKind::Crash),
@@ -228,7 +238,10 @@ impl Fault {
             Fault::CutLink { .. } => Some(FaultKind::CutLink),
             Fault::ClockSkew { .. } => Some(FaultKind::ClockSkew),
             Fault::SetNet { .. } => Some(FaultKind::SetNet),
-            Fault::Amnesia { .. } | Fault::LyingDisk { .. } => None,
+            Fault::Amnesia { .. }
+            | Fault::LyingDisk { .. }
+            | Fault::DiskSnapshot { .. }
+            | Fault::Rollback { .. } => None,
         }
     }
 }

@@ -42,6 +42,9 @@ pub struct Disk {
     pub(crate) log: Vec<DiskLog>,
     /// Open `LyingDisk` windows. While above zero, `fsync` saves nothing.
     pub(crate) lying: u32,
+    /// The last `DiskSnapshot`: a copy of `durable`, kept outside the disk
+    /// (like a backup), so a wipe does not touch it.
+    snapshot: Option<BTreeMap<String, Vec<u8>>>,
 }
 
 fn apply(slot: &mut Option<Vec<u8>>, op: &Op) {
@@ -127,6 +130,29 @@ impl Disk {
         self.pending.clear();
     }
 
+    /// Copy the durable data, as a backup or VM snapshot would. Pending
+    /// writes are not durable, so they are not in it (nor are writes a lying
+    /// `fsync` left pending). A later snapshot replaces the earlier one.
+    pub(crate) fn take_snapshot(&mut self) {
+        self.snapshot = Some(self.durable.clone());
+    }
+
+    pub(crate) fn has_snapshot(&self) -> bool {
+        self.snapshot.is_some()
+    }
+
+    /// Restore the last snapshot: the durable data becomes exactly the copy
+    /// and nothing is pending. The snapshot is kept, so it can be restored
+    /// again. Returns false (and changes nothing) if there is none.
+    pub(crate) fn roll_back(&mut self) -> bool {
+        let Some(copy) = &self.snapshot else {
+            return false;
+        };
+        self.durable = copy.clone();
+        self.pending.clear();
+        true
+    }
+
     /// Apply the oldest `n` pending ops to durable storage.
     fn commit(&mut self, n: usize) {
         for op in self.pending.drain(..n) {
@@ -188,6 +214,24 @@ mod tests {
         assert_eq!(d.read("a"), None);
         assert_eq!(d.read("b"), None);
         assert_eq!(d.read_durable("a"), None);
+        assert_eq!(d.pending_len(), 0);
+    }
+
+    #[test]
+    fn a_snapshot_holds_only_durable_data_and_rolls_back_exactly() {
+        let mut d = Disk::default();
+        assert!(!d.roll_back()); // nothing to restore
+        d.write("a", vec![1]);
+        d.fsync();
+        d.write("b", vec![2]); // pending: not in the snapshot
+        d.take_snapshot();
+        d.fsync();
+        d.write("a", vec![9]);
+        d.fsync();
+        d.wipe(); // the backup is kept elsewhere
+        assert!(d.roll_back());
+        assert_eq!(d.read_durable("a"), Some(&[1][..]));
+        assert_eq!(d.read("b"), None);
         assert_eq!(d.pending_len(), 0);
     }
 
