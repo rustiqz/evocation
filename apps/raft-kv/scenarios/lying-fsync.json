@@ -1,0 +1,41 @@
+{
+  "comment": [
+    "A disk confirms fsync without saving, then loses power (Raft KV, seed 0 shrunk to 12 faults and 1 op).",
+    "Expected: lying-fsync fails leader-completeness at 9.433 s. The servers are the correct ones, so correct fails the same way; with its LyingDisk faults removed, the file passes.",
+    "6.601 s: n0 crashes (down until 7.676 s). Right after, n4's disk starts lying until 8.462 s: every fsync on n4 returns as usual but saves nothing.",
+    "6.771 s: n4's first lying fsync, of its new term 11 as a candidate.",
+    "7.029 s: n1 wins term 12 with votes from n4 (received at 7.024 s; n4's fsync of that vote lied) and n2 (7.029 s).",
+    "7.033 s: n4 stores n1's no-op (index 6) and its fsync lies. n1 commits index 6 at 7.044 s.",
+    "7.250 s: n2 crashes (down until 8.796 s).",
+    "7.496 s: A client's Cas reaches n1, which appends it as index 7 (term 12). n3 stores it at 7.501 s.",
+    "7.506 s: n4 stores index 7 and replies success, but its fsync lies again: 4 of its writes are now unsaved.",
+    "7.518 s: n1 commits index 7: stored on n1, n3 and n4, 3 of 5. The client gets its answer (CasFailed) at 7.531 s.",
+    "7.630 s: A partition splits {n0, n2, n3} from {n1, n4} until 9.387 s.",
+    "7.646 s: n4 loses power. Torn writes keep the first 2 of its 4 unsaved writes and lose the other 2. It restarts at 8.168 s with term 12 and a log ending at index 5 (term 10): indexes 6 and 7 are gone, though it told n1 they were saved.",
+    "7.680 s: n3 crashes (down until 9.006 s), and n1 at 8.044 s (down until 8.887 s).",
+    "9.413 s: n2, whose log ends at index 6 (term 12), starts term 19. It receives votes from n4 at 9.432 s and n0 at 9.433 s; both logs end at index 5 (term 10). With its own vote n2 has 3 of 5 and becomes leader at 9.433 s without index 7, committed at 7.518 s: leader-completeness fails."
+  ],
+  "seed": 0,
+  "nodes": 5,
+  "deadline": 9433052,
+  "max_events": 100000,
+  "net": {"delay_min": 1000, "delay_max": 20000, "drop_ppm": 0, "dup_ppm": 0},
+  "torn_writes": true,
+  "faults": [
+    {"at": 2575207, "fault": {"SetNet": {"config": {"delay_min": 1000, "delay_max": 200000, "drop_ppm": 200000, "dup_ppm": 100000}, "duration": 1830585}}},
+    {"at": 3339841, "fault": {"ClockSkew": {"node": 1, "jump_us": -143979, "rate_ppm": 1158046}}},
+    {"at": 3954229, "fault": {"Partition": {"group": [0, 1, 3], "duration": 503760}}},
+    {"at": 4303814, "fault": {"Crash": {"node": 2, "down_for": 1607250}}},
+    {"at": 4634075, "fault": {"Crash": {"node": 1, "down_for": 1593987}}},
+    {"at": 6601061, "fault": {"Crash": {"node": 0, "down_for": 1075723}}},
+    {"at": 6601923, "fault": {"LyingDisk": {"node": 4, "duration": 1860851}}},
+    {"at": 7250005, "fault": {"Crash": {"node": 2, "down_for": 1546385}}},
+    {"at": 7630496, "fault": {"Partition": {"group": [0, 2, 3], "duration": 1756907}}},
+    {"at": 7646608, "fault": {"Crash": {"node": 4, "down_for": 521980}}},
+    {"at": 7680549, "fault": {"Crash": {"node": 3, "down_for": 1325715}}},
+    {"at": 8044597, "fault": {"Crash": {"node": 1, "down_for": 842820}}}
+  ],
+  "ops": [
+    {"at": 7482614, "client": 1, "node": 1, "request": {"Cas": {"key": "c", "expected": "v71", "new": "v57"}}}
+  ]
+}

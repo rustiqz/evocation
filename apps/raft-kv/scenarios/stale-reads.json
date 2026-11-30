@@ -1,0 +1,33 @@
+{
+  "comment": [
+    "A deposed leader answers a read from its own stale map (Raft KV, seed 53 shrunk to 2 faults and 6 ops).",
+    "Expected: stale-reads fails linearizability at 9.999 s; correct passes.",
+    "0.079 s: A network storm starts (delays up to 200 ms, 20% of messages dropped, 10% duplicated) and lasts until 1.958 s. Several leaders come and go.",
+    "2.226 s: n0 wins term 13.",
+    "2.501 s: A client sends put c = v60 to n0. n0 commits and applies it at 2.520 s, and the client hears Ok at 2.522 s.",
+    "7.448 s: A partition cuts n0 off from the other four servers until 9.199 s. n0 hears nothing and still believes it leads term 13.",
+    "7.817 s: n1 wins term 15 on the majority side.",
+    "8.275 s: A client sends put c = v88 to n1. n1 commits and applies it at 8.309 s, and the client hears Ok at 8.319 s.",
+    "9.023 s: A client sends get c to n0. At 9.040 s n0, still leader of term 13 in its own view, answers at once from its own map without using the log: v60. The client receives v60 at 9.042 s.",
+    "9.199 s: The partition heals. n0 learns of term 15 and steps down at 9.231 s.",
+    "9.999 s: The run ends and the client history is checked. The get started after put v88 had finished, yet returned v60: linearizability fails. (Of the six client operations, only the three on key c matter.) A correct leader sends the get through the log, which n0 cannot commit alone, so correct passes."
+  ],
+  "seed": 53,
+  "nodes": 5,
+  "deadline": 9999025,
+  "max_events": 100000,
+  "net": {"delay_min": 1000, "delay_max": 20000, "drop_ppm": 0, "dup_ppm": 0},
+  "torn_writes": true,
+  "faults": [
+    {"at": 79082, "fault": {"SetNet": {"config": {"delay_min": 1000, "delay_max": 200000, "drop_ppm": 200000, "dup_ppm": 100000}, "duration": 1879506}}},
+    {"at": 7448846, "fault": {"Partition": {"group": [0], "duration": 1750974}}}
+  ],
+  "ops": [
+    {"at": 2501119, "client": 3, "node": 0, "request": {"Put": {"key": "c", "value": "v60"}}},
+    {"at": 2532081, "client": 3, "node": 0, "request": {"Cas": {"key": "b", "expected": "v20", "new": "v81"}}},
+    {"at": 5703531, "client": 1, "node": 0, "request": {"Get": {"key": "a"}}},
+    {"at": 6774946, "client": 1, "node": 0, "request": {"Put": {"key": "b", "value": "v35"}}},
+    {"at": 8275548, "client": 3, "node": 1, "request": {"Put": {"key": "c", "value": "v88"}}},
+    {"at": 9023010, "client": 1, "node": 0, "request": {"Get": {"key": "c"}}}
+  ]
+}
