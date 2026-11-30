@@ -18,6 +18,9 @@ pub enum Domain {
     Crash = 3,
     /// Scenario generation.
     Scenario = 4,
+    /// Swarm scenario generation: `(0, 0)` picks the fault kinds and count,
+    /// `(i, 1)` draws random fault `i`.
+    Swarm = 5,
 }
 
 /// The generator for one key. The four numbers fill ChaCha's 32-byte seed
