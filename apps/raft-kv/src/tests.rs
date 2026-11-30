@@ -237,7 +237,8 @@ fn fault_end(f: &TimedFault) -> Time {
         | Fault::Partition { duration, .. }
         | Fault::CutLink { duration, .. }
         | Fault::SetNet { duration, .. }
-        | Fault::LyingDisk { duration, .. } => *duration,
+        | Fault::LyingDisk { duration, .. }
+        | Fault::SlowNode { duration, .. } => *duration,
         Fault::Rollback { down_for, .. } => *down_for,
         Fault::ClockSkew { .. } | Fault::DiskSnapshot { .. } => Duration(0),
     };

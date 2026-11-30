@@ -158,6 +158,7 @@ fn generated_scenarios_never_contain_explicit_only_faults() {
                             | Fault::LyingDisk { .. }
                             | Fault::DiskSnapshot { .. }
                             | Fault::Rollback { .. }
+                            | Fault::SlowNode { .. }
                     ),
                     "seed {seed}, {nodes} nodes: {f:?}"
                 );
@@ -445,4 +446,157 @@ fn a_snapshot_ignores_pending_writes_even_in_a_lying_window() {
     ];
     let (a, b, _) = ticker_run(560, faults);
     assert_eq!((a, b), (Some(vec![2]), Some(vec![1])));
+}
+
+/// Node 0 sends node 1 a numbered ping every 100 ms; node 1 answers each.
+struct Pinger {
+    next: u32,
+}
+
+impl Node for Pinger {
+    type Msg = u32;
+    type Timer = ();
+    type Request = ();
+    type Response = ();
+    fn on_start(&mut self, ctx: &mut Ctx<Self>) {
+        if ctx.id() == NodeId(0) {
+            ctx.set_timer(Duration::millis(100), ());
+        }
+    }
+    fn on_restart(&mut self, _: &mut Ctx<Self>) {}
+    fn on_message(&mut self, ctx: &mut Ctx<Self>, from: NodeId, n: u32) {
+        if ctx.id() == NodeId(1) {
+            ctx.send(from, n);
+        }
+    }
+    fn on_request(&mut self, _: &mut Ctx<Self>, _: RequestId, _: ()) {}
+    fn on_timer(&mut self, ctx: &mut Ctx<Self>, _: ()) {
+        ctx.send(NodeId(1), self.next);
+        self.next += 1;
+        ctx.set_timer(Duration::millis(100), ());
+    }
+}
+
+/// One message: (from, its place among that sender's sends, sent at, delay).
+/// A link's nth message gets the nth delay drawn for that link, so runs are
+/// compared by place in send order (replies may change order).
+type Flight = (u32, u64, Time, Duration);
+
+/// Run two `Pinger`s for 1 s with these faults (at in ms). Returns every
+/// message's flight and the slow-window events.
+fn ping_run(faults: Vec<(u64, Fault)>) -> (Vec<Flight>, Vec<String>, u64) {
+    let mut s = Scenario::<()>::new(3, 2, Time(1_000_000));
+    s.faults = faults
+        .into_iter()
+        .map(|(at, fault)| TimedFault {
+            at: Time(at * 1000),
+            fault,
+        })
+        .collect();
+    let mut sim = Simulation::new(s, |_, _| Pinger { next: 0 });
+    sim.run();
+    let mut sent = std::collections::BTreeMap::new();
+    let mut count = [0u64; 2];
+    let mut flights = Vec::new();
+    let mut events = Vec::new();
+    for e in &sim.trace().entries {
+        match &e.event {
+            Event::Sent {
+                from: Endpoint::Node(f),
+                payload,
+                ..
+            } => {
+                sent.insert(
+                    (f.0, payload.as_u64().unwrap()),
+                    (count[f.0 as usize], e.time),
+                );
+                count[f.0 as usize] += 1;
+            }
+            Event::Delivered {
+                from: Endpoint::Node(f),
+                payload,
+                ..
+            } => {
+                let n = payload.as_u64().unwrap();
+                let (place, at) = sent[&(f.0, n)];
+                flights.push((f.0, place, at, Duration(e.time.0 - at.0)));
+            }
+            Event::SlowStart { node, factor } => events.push(format!("n{} slow x{factor}", node.0)),
+            Event::SlowEnd { node, factor } => events.push(format!("n{} end, x{factor}", node.0)),
+            _ => {}
+        }
+    }
+    flights.sort_by_key(|&(from, n, ..)| (from, n));
+    (flights, events, sim.trace().hash())
+}
+
+fn slow(node: u32, duration_ms: u64, factor: u32) -> Fault {
+    Fault::SlowNode {
+        node: NodeId(node),
+        duration: Duration::millis(duration_ms),
+        factor,
+    }
+}
+
+#[test]
+fn a_slow_node_multiplies_delays_both_ways_only_during_its_window() {
+    let (normal, _, _) = ping_run(vec![]);
+    // Node 1 is 10 times slower from 250 to 550 ms.
+    let (slowed, events, _) = ping_run(vec![(250, slow(1, 300, 10))]);
+    assert_eq!(events, ["n1 slow x10", "n1 end, x1"]);
+    assert_eq!(normal.len(), slowed.len());
+    let (mut inside, mut outside) = (0, 0);
+    for (a, b) in normal.iter().zip(&slowed) {
+        // The same message, with the delay drawn for it (no extra draws).
+        assert_eq!((a.0, a.1), (b.0, b.1));
+        let in_window = (Time(250_000)..Time(550_000)).contains(&b.2);
+        if in_window {
+            assert_eq!(b.3, Duration(a.3.0 * 10), "{b:?}");
+            inside += 1;
+        } else {
+            assert_eq!(b.3, a.3, "{b:?}");
+            outside += 1;
+        }
+    }
+    // Pings (0 -> 1) and answers (1 -> 0) were both slowed.
+    let slowed_from = |node| {
+        slowed
+            .iter()
+            .any(|f| f.0 == node && (Time(250_000)..Time(550_000)).contains(&f.2))
+    };
+    assert!(slowed_from(0) && slowed_from(1));
+    assert!(inside > 0 && outside > 0);
+}
+
+#[test]
+fn overlapping_slow_windows_use_the_largest_factor() {
+    let (normal, _, _) = ping_run(vec![]);
+    // x3 from 150 to 650 ms, x10 from 350 to 450 ms.
+    let (slowed, events, _) = ping_run(vec![(150, slow(1, 500, 3)), (350, slow(1, 100, 10))]);
+    assert_eq!(
+        events,
+        ["n1 slow x3", "n1 slow x10", "n1 end, x3", "n1 end, x1"]
+    );
+    for (a, b) in normal.iter().zip(&slowed) {
+        let t = b.2;
+        let factor = if (Time(350_000)..Time(450_000)).contains(&t) {
+            10
+        } else if (Time(150_000)..Time(650_000)).contains(&t) {
+            3
+        } else {
+            1
+        };
+        assert_eq!(b.3, Duration(a.3.0 * factor), "{b:?}");
+    }
+}
+
+#[test]
+fn a_slow_node_that_does_not_exist_or_has_factor_0_is_ignored() {
+    let (_, _, normal) = ping_run(vec![]);
+    let (_, events, missing) = ping_run(vec![(100, slow(7, 500, 10))]);
+    assert!(events.is_empty());
+    assert_eq!(missing, normal);
+    let (_, events, zero) = ping_run(vec![(100, slow(1, 500, 0))]);
+    assert!(events.is_empty());
+    assert_eq!(zero, normal);
 }

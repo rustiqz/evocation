@@ -123,6 +123,17 @@ pub enum Event {
     DiskRolledBack {
         node: NodeId,
     },
+    /// A `SlowNode` window opened on the node, with its own `factor`.
+    SlowStart {
+        node: NodeId,
+        factor: u32,
+    },
+    /// A `SlowNode` window ended. `factor` is what still applies to the node:
+    /// the largest factor of its windows still open, or 1 (normal speed).
+    SlowEnd {
+        node: NodeId,
+        factor: u32,
+    },
     /// A `LyingDisk` window opened: from now on `fsync` saves nothing.
     LyingDiskStart {
         node: NodeId,

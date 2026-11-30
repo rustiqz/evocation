@@ -94,6 +94,11 @@ enum Pending<N: Node> {
     },
     /// The end of one `LyingDisk` window.
     HonestDisk(NodeId),
+    /// The end of one `SlowNode` window with this factor.
+    SlowEnd {
+        node: NodeId,
+        factor: u32,
+    },
 }
 
 /// The simulator's bookkeeping for one node.
@@ -116,6 +121,9 @@ struct Slot<N: Node> {
     /// logged none since its last crash. Only for viewers: it never affects
     /// behaviour. (An index, not a copy, so no state is ever cloned.)
     described: Option<usize>,
+    /// Factors of the open `SlowNode` windows. The largest one applies. They
+    /// belong to the hardware, so a crash does not close them.
+    slow: Vec<u32>,
 }
 
 type Factory<N> = Box<dyn Fn(NodeId, &[NodeId]) -> N>;
@@ -164,6 +172,7 @@ impl<N: Node> Simulation<N> {
                     held: Vec::new(),
                     peers,
                     described: None,
+                    slow: Vec::new(),
                 }
             })
             .collect();
@@ -376,6 +385,14 @@ impl<N: Node> Simulation<N> {
                     self.set_net(self.scenario.net);
                 }
             }
+            Pending::SlowEnd { node, factor } => {
+                let slow = &mut self.slots[node.0 as usize].slow;
+                if let Some(at) = slow.iter().position(|&f| f == factor) {
+                    slow.remove(at);
+                }
+                let factor = self.slow_factor(Endpoint::Node(node));
+                self.log(Event::SlowEnd { node, factor });
+            }
             Pending::HonestDisk(node) => {
                 // Windows may overlap: the disk is honest once all have ended.
                 let disk = &mut self.slots[node.0 as usize].disk;
@@ -452,9 +469,32 @@ impl<N: Node> Simulation<N> {
         }
     }
 
+    /// How much slower a node's traffic is: the largest factor of its open
+    /// `SlowNode` windows, or 1. Clients are never slow.
+    fn slow_factor(&self, end: Endpoint) -> u32 {
+        match end {
+            Endpoint::Node(n) => self.slots[n.0 as usize]
+                .slow
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(1),
+            Endpoint::Client(_) => 1,
+        }
+    }
+
     /// Hand a payload to the network, which schedules zero, one or two arrivals.
     fn transmit(&mut self, from: Endpoint, to: Endpoint, payload: Payload<N>) {
-        let delays = self.net.route(from, to);
+        let mut delays = self.net.route(from, to);
+        // A slow endpoint stretches the delays already drawn (no new random
+        // draws, so no stream shifts). The slower end sets the pace; loopback
+        // stays as it is, like every other network fault.
+        let factor = self.slow_factor(from).max(self.slow_factor(to));
+        if factor > 1 && from != to {
+            for d in &mut delays {
+                *d = crate::Duration(d.0.saturating_mul(u64::from(factor)));
+            }
+        }
         if delays.is_empty() {
             let reason = DropReason::Random;
             return self.log(Event::Dropped { from, to, reason });
@@ -625,6 +665,16 @@ impl<N: Node> Simulation<N> {
                     self.queue
                         .push(self.now + duration, Pending::HonestDisk(node));
                 }
+            }
+            Fault::SlowNode {
+                node,
+                duration,
+                factor,
+            } if exists(node) && factor > 0 => {
+                self.slots[node.0 as usize].slow.push(factor);
+                self.log(Event::SlowStart { node, factor });
+                self.queue
+                    .push(self.now + duration, Pending::SlowEnd { node, factor });
             }
             Fault::Pause { node, duration } if exists(node) => {
                 let slot = &mut self.slots[node.0 as usize];
