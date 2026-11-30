@@ -34,8 +34,8 @@ echo "-> Seed 11 breaks no-stale-write: the resource accepted an older fencing t
 step "2. Shrink seed 453: delete faults until nothing more can go and the same invariant still fails" \
   "$EVO shrink --app lock-service --seed 453 --out min.json"
 run "$EVO" shrink --app lock-service --seed 453 --out "$WORK/min.json" | grep -v '^scenario:'
-echo "-> 12 faults become 1: a single pause of locker n2. It holds the lock, is paused past"
-echo "   its lease, and writes with its old token after two newer holders."
+echo "-> 12 faults become 1: a single pause of locker n2. It holds the lock with token 1,"
+echo "   is paused past its lease, and writes after tokens 2 and 3 were accepted."
 
 step "3. Replay the shrunk scenario twice" \
   "$EVO replay --app lock-service --file min.json"
