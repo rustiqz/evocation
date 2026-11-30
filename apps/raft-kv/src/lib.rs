@@ -166,6 +166,12 @@ pub(crate) struct Bugs {
     /// correct, so the four invariants cannot see it; only the clients can.
     /// Shipped as variant `stale-reads`.
     pub stale_reads: bool,
+    /// Leader: commit an entry of an older term as soon as a majority stores
+    /// it, the mistake of the Raft paper's Figure 8 (section 5.4.2). A later
+    /// leader can still overwrite such an entry. Random seeds almost never
+    /// hit the schedule; `scenarios/figure-8.json` builds it by hand.
+    /// Shipped as variant `figure-8`.
+    pub commit_old_terms_by_count: bool,
 }
 
 // ----- the AppSpec front door -----
@@ -191,7 +197,7 @@ const MAX_NODES: u32 = 16;
 const MAX_EVENTS: u64 = 200_000;
 
 /// `correct` first: it is the default.
-const VARIANTS: [&str; 4] = ["correct", STALE_READS, AMNESIA, LYING_FSYNC];
+const VARIANTS: [&str; 5] = ["correct", STALE_READS, AMNESIA, LYING_FSYNC, FIGURE_8];
 const STALE_READS: &str = "stale-reads";
 /// Correct servers, plus faults that wipe a server's disk.
 const AMNESIA: &str = "amnesia";
@@ -201,6 +207,8 @@ const AMNESIA_FAULTS: u64 = 6;
 const LYING_FSYNC: &str = "lying-fsync";
 /// Lying-disk windows (each with its power cut) in variant `lying-fsync`.
 const LYING_WINDOWS: u64 = 8;
+/// Leaders commit entries of older terms by counting copies.
+const FIGURE_8: &str = "figure-8";
 
 /// A scenario for `seed`: five servers, torn writes, 12 random faults and 100
 /// random client operations over ten seconds.
@@ -338,6 +346,10 @@ fn bugs_of(variant: &str) -> Result<Bugs, String> {
             stale_reads: true,
             ..Bugs::default()
         }),
+        FIGURE_8 => Ok(Bugs {
+            commit_old_terms_by_count: true,
+            ..Bugs::default()
+        }),
         _ => Err(format!(
             "unknown variant '{variant}' (expected one of: {})",
             VARIANTS.join(", ")
@@ -345,8 +357,8 @@ fn bugs_of(variant: &str) -> Result<Bugs, String> {
     }
 }
 
-/// `correct` and `stale-reads` get the same scenario for a seed; `amnesia`
-/// and `lying-fsync` get that scenario plus their own extra faults.
+/// `correct`, `stale-reads` and `figure-8` get the same scenario for a seed;
+/// `amnesia` and `lying-fsync` get that scenario plus their own extra faults.
 fn generate(variant: &str, seed: u64) -> Result<String, String> {
     bugs_of(variant)?;
     serde_json::to_string(&scenario_of(variant, seed)).map_err(|e| e.to_string())

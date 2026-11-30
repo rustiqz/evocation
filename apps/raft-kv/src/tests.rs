@@ -18,6 +18,7 @@ const CORRECT: Bugs = Bugs {
     accept_stale_appended: false,
     keep_vote_on_new_term: false,
     stale_reads: false,
+    commit_old_terms_by_count: false,
 };
 
 /// Run the generated scenario for `seed` with these bugs, keeping the trace.
@@ -591,10 +592,11 @@ fn committing_unvouched_entries_breaks_state_machine_safety() {
 #[test]
 fn stale_appended_replies_do_reach_a_leader_that_accepts_them() {
     // The leader below raises match indexes on replies from older terms. That
-    // happens on generated seeds, but no invariant has caught it yet: it only
-    // does harm if the leader's own log was cut back below the stale reply's
-    // index between its two terms, and the reply stayed in flight across
-    // both elections. This test only shows the code path is exercised.
+    // happens on generated seeds, but none of them fails: it only does harm
+    // if the leader's own log was cut back below the stale reply's index
+    // between its two terms, and the reply stayed in flight across both
+    // elections. This test only shows the code path is exercised;
+    // `scenarios/stale-appended.json` builds the harmful schedule by hand.
     let bugs = Bugs {
         accept_stale_appended: true,
         ..CORRECT
@@ -973,8 +975,9 @@ fn shrinking_a_stale_read_keeps_linearizability() {
 #[test]
 fn the_correct_variant_is_still_the_default_and_unchanged() {
     assert_eq!(VARIANTS[0], "correct");
-    // `correct` and `stale-reads` get the same scenario for a seed.
+    // `correct`, `stale-reads` and `figure-8` get the same scenario for a seed.
     assert_eq!(generate("correct", 53), generate(STALE_READS, 53));
+    assert_eq!(generate("correct", 53), generate(FIGURE_8, 53));
     // `correct` runs with every bug off.
     let json = generate("correct", 7).unwrap();
     assert_eq!(
@@ -1161,4 +1164,62 @@ fn shrinking_a_lying_fsync_failure_keeps_a_lying_disk_and_the_invariant() {
         small.ops.len(),
         small.faults
     );
+}
+
+// ----- hand-built scenarios (apps/raft-kv/scenarios/) -----
+//
+// Schedules too precise for random seeds to hit, written down as scenario
+// files. Each file's `comment` field explains it step by step.
+
+const FIGURE_8_FILE: &str = include_str!("../scenarios/figure-8.json");
+const STALE_APPENDED_FILE: &str = include_str!("../scenarios/stale-appended.json");
+const COMMIT_UNVOUCHED_FILE: &str = include_str!("../scenarios/commit-unvouched.json");
+
+/// The file fails with `bugs` on `invariant` and passes on correct servers.
+fn fails_only_with(file: &str, bugs: Bugs, invariant: &str) {
+    let scenario = parse(file).unwrap();
+    let broken = check_with(bugs, scenario.clone()).unwrap();
+    assert_eq!(violated(&broken), Some(invariant), "{broken:?}");
+    assert_eq!(check_with(CORRECT, scenario).unwrap(), Outcome::Completed);
+}
+
+#[test]
+fn figure_8_commits_an_old_entry_that_a_later_leader_lacks() {
+    // Through the app's front door, as `evocation replay` does.
+    let broken = check(FIGURE_8, FIGURE_8_FILE).unwrap();
+    assert_eq!(violated(&broken), Some(LEADER_COMPLETENESS), "{broken:?}");
+    assert_eq!(check("correct", FIGURE_8_FILE).unwrap(), Outcome::Completed);
+    let bugs = Bugs {
+        commit_old_terms_by_count: true,
+        ..CORRECT
+    };
+    fails_only_with(FIGURE_8_FILE, bugs, LEADER_COMPLETENESS);
+}
+
+#[test]
+fn figure_8_is_not_found_by_generated_seeds() {
+    // Pinned on 0..500 here; `evocation hunt --variant figure-8` finds no
+    // failure in seeds 0..10000 either.
+    for seed in 0..500 {
+        let outcome = check(FIGURE_8, &generate(FIGURE_8, seed).unwrap()).unwrap();
+        assert_eq!(outcome, Outcome::Completed, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_stale_appended_reply_makes_a_leader_commit_too_early() {
+    let bugs = Bugs {
+        accept_stale_appended: true,
+        ..CORRECT
+    };
+    fails_only_with(STALE_APPENDED_FILE, bugs, LEADER_COMPLETENESS);
+}
+
+#[test]
+fn an_unvouched_commit_applies_a_stale_entry() {
+    let bugs = Bugs {
+        commit_unvouched: true,
+        ..CORRECT
+    };
+    fails_only_with(COMMIT_UNVOUCHED_FILE, bugs, STATE_MACHINE_SAFETY);
 }
