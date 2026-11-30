@@ -197,7 +197,14 @@ const MAX_NODES: u32 = 16;
 const MAX_EVENTS: u64 = 200_000;
 
 /// `correct` first: it is the default.
-const VARIANTS: [&str; 5] = ["correct", STALE_READS, AMNESIA, LYING_FSYNC, FIGURE_8];
+const VARIANTS: [&str; 6] = [
+    "correct",
+    STALE_READS,
+    AMNESIA,
+    LYING_FSYNC,
+    FIGURE_8,
+    ROLLBACK,
+];
 const STALE_READS: &str = "stale-reads";
 /// Correct servers, plus faults that wipe a server's disk.
 const AMNESIA: &str = "amnesia";
@@ -209,6 +216,12 @@ const LYING_FSYNC: &str = "lying-fsync";
 const LYING_WINDOWS: u64 = 8;
 /// Leaders commit entries of older terms by counting copies.
 const FIGURE_8: &str = "figure-8";
+/// Correct servers, restored now and then from an old snapshot of their disk.
+const ROLLBACK: &str = "rollback";
+/// Snapshot-and-rollback pairs in variant `rollback`.
+const ROLLBACK_PAIRS: u64 = 12;
+/// Time from a snapshot to its rollback, in microseconds.
+const ROLLBACK_GAP: (u64, u64) = (1_000_000, 5_000_000);
 
 /// A scenario for `seed`: five servers, torn writes, 12 random faults and 100
 /// random client operations over ten seconds.
@@ -216,8 +229,9 @@ const FIGURE_8: &str = "figure-8";
 /// Every random draw has its own stream, keyed `(i, k)` in the scenario
 /// domain: fault `i` uses `(i, 0)`, op `i` uses `(i, 1)`, the `Cas` look-back
 /// of op `i` uses `(i, 2)`, Amnesia fault `i` (see [`with_amnesia`]) uses
-/// `(i, 3)` and lying-disk window `i` (see [`with_lying_disks`]) uses
-/// `(i, 4)`. So no stream is shared and adding one kind of item leaves the
+/// `(i, 3)`, lying-disk window `i` (see [`with_lying_disks`]) uses `(i, 4)`
+/// and snapshot-and-rollback pair `i` (see [`with_rollbacks`]) uses
+/// `(i, 5)`. So no stream is shared and adding one kind of item leaves the
 /// others unchanged. Swarm mode draws its random faults from the separate
 /// `Swarm` domain instead (see [`scenario_with`]). Tests use this name.
 #[cfg(test)]
@@ -337,14 +351,44 @@ fn with_lying_disks(mut scenario: Scenario<Request>, count: u64) -> Scenario<Req
     scenario
 }
 
+/// Add `count` snapshot-and-rollback pairs: a `DiskSnapshot` of a random node
+/// at a random time, and `gap` microseconds later (drawn from `gap`) a
+/// `Rollback` of the same node, down for 10 ms to 2 s. Their own streams
+/// (key `(i, 5)`) leave the normal faults and the ops unchanged.
+fn with_rollbacks(
+    mut scenario: Scenario<Request>,
+    count: u64,
+    gap: (u64, u64),
+) -> Scenario<Request> {
+    for i in 0..count {
+        let mut r = rng::stream(scenario.seed, Domain::Scenario, i, 5);
+        let at = rng::between(&mut r, 0, scenario.deadline.0);
+        let node = NodeId(rng::between(&mut r, 0, scenario.nodes as u64 - 1) as u32);
+        let after = rng::between(&mut r, gap.0, gap.1);
+        let down_for = Duration(rng::between(&mut r, 10_000, 2_000_000));
+        scenario.faults.push(TimedFault {
+            at: Time(at),
+            fault: Fault::DiskSnapshot { node },
+        });
+        scenario.faults.push(TimedFault {
+            at: Time(at + after),
+            fault: Fault::Rollback { node, down_for },
+        });
+    }
+    scenario.faults.sort_by_key(|f| f.at); // stable: ties keep generation order
+    scenario
+}
+
 /// The scenario of a variant for a seed: the plain one, plus Amnesia faults
-/// for `amnesia` or lying-disk windows for `lying-fsync`. Swarm mode changes
+/// for `amnesia`, lying-disk windows for `lying-fsync` or snapshot-and-rollback
+/// pairs for `rollback`. Swarm mode changes
 /// only the random faults; these are added the same way.
 fn scenario_of(variant: &str, seed: u64, swarm: bool) -> Scenario<Request> {
     let scenario = scenario_with(seed, swarm);
     match variant {
         AMNESIA => with_amnesia(scenario, AMNESIA_FAULTS),
         LYING_FSYNC => with_lying_disks(scenario, LYING_WINDOWS),
+        ROLLBACK => with_rollbacks(scenario, ROLLBACK_PAIRS, ROLLBACK_GAP),
         _ => scenario,
     }
 }
@@ -352,9 +396,9 @@ fn scenario_of(variant: &str, seed: u64, swarm: bool) -> Scenario<Request> {
 /// The bugs of a variant.
 fn bugs_of(variant: &str) -> Result<Bugs, String> {
     match variant {
-        // `amnesia` and `lying-fsync` run the correct servers: only the
-        // environment is broken.
-        "correct" | AMNESIA | LYING_FSYNC => Ok(Bugs::default()),
+        // `amnesia`, `lying-fsync` and `rollback` run the correct servers:
+        // only the environment is broken.
+        "correct" | AMNESIA | LYING_FSYNC | ROLLBACK => Ok(Bugs::default()),
         STALE_READS => Ok(Bugs {
             stale_reads: true,
             ..Bugs::default()
@@ -371,7 +415,8 @@ fn bugs_of(variant: &str) -> Result<Bugs, String> {
 }
 
 /// `correct`, `stale-reads` and `figure-8` get the same scenario for a seed;
-/// `amnesia` and `lying-fsync` get that scenario plus their own extra faults.
+/// `amnesia`, `lying-fsync` and `rollback` get that scenario plus their own
+/// extra faults.
 fn generate(variant: &str, seed: u64) -> Result<String, String> {
     bugs_of(variant)?;
     serde_json::to_string(&scenario_of(variant, seed, false)).map_err(|e| e.to_string())
