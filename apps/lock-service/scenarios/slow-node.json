@@ -1,0 +1,27 @@
+{
+  "comment": [
+    "A slow network card delays a write past its lease: slowness alone causes a stale write (lock service, slow nodes only, seed 3 shrunk to 2 faults).",
+    "Expected: buggy fails no-stale-write at 3.838 s; fenced passes.",
+    "1.282 s: The resource n1 becomes 30 times slower, until 2.975 s. Nothing fails then, but it shifts the timing of everything after it: with this window removed, the file passes.",
+    "3.285 s: The coordinator n0 grants the lock to locker n4 with fencing token 11. It holds the lock for n4 until 3.685 s (the 300 ms lease plus 100 ms grace).",
+    "3.295 s: n4 receives the grant. On its own clock the lease is valid until 3.580 s.",
+    "3.401 s: n4 checks the lease with its 50 ms safety margin, passes, and starts working.",
+    "3.410 s: n4 becomes 28 times slower, until 3.679 s: every message to or from it takes 28 times its normal delay. It stays up and keeps running.",
+    "3.488 s: n4 finishes working and sends its write with token 11. The network draws a 12 ms delay for it; slowed 28 times, the write takes 349 ms.",
+    "3.685 s: The coordinator's hold on token 11 expires and the lock is free.",
+    "3.711 s: n2 gets the lock with token 12.",
+    "3.799 s: The resource accepts n2's write with token 12.",
+    "3.838 s: n4's write with token 11 finally arrives. The buggy resource accepts it after token 12: no-stale-write fails, though no node paused or crashed. A fenced resource rejects token 11, so fenced passes."
+  ],
+  "seed": 3,
+  "nodes": 5,
+  "deadline": 3838231,
+  "max_events": 100000,
+  "net": {"delay_min": 1000, "delay_max": 20000, "drop_ppm": 0, "dup_ppm": 0},
+  "torn_writes": true,
+  "faults": [
+    {"at": 1282924, "fault": {"SlowNode": {"node": 1, "duration": 1692601, "factor": 30}}},
+    {"at": 3410531, "fault": {"SlowNode": {"node": 4, "duration": 269158, "factor": 28}}}
+  ],
+  "ops": []
+}

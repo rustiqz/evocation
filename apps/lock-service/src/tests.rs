@@ -864,3 +864,102 @@ fn a_swarm_scenario_is_deterministic_and_uses_only_its_kinds() {
     }
     assert!(generate_swarm("nope", 0).is_err());
 }
+
+// ----- fail-slow nodes -----
+
+/// SlowNode windows per scenario in the fail-slow tests.
+const SLOW_WINDOWS: u64 = 4;
+/// Their slowdown factors: a dying disk or a bad network card is often tens
+/// of times slower (Gunawi et al., FAST 2018).
+const SLOW_FACTORS: (u64, u64) = (5, 50);
+
+/// Five nodes, torn writes, and no faults but `SLOW_WINDOWS` SlowNode
+/// windows: a random node, start and length (10 ms to 2 s) and factor each.
+/// Window `i` uses stream `(i, 1)` of the scenario domain; the normal faults
+/// use `(i, 0)`, so these never shift them.
+fn slow_scenario(seed: u64) -> Scenario<()> {
+    use evocation_core::rng::{self, Domain};
+    let mut s = Scenario::new(seed, 5, Time(10_000_000));
+    s.torn_writes = true;
+    for i in 0..SLOW_WINDOWS {
+        let mut r = rng::stream(seed, Domain::Scenario, i, 1);
+        let at = Time(rng::between(&mut r, 0, s.deadline.0));
+        let node = NodeId(rng::between(&mut r, 0, s.nodes as u64 - 1) as u32);
+        let duration = Duration(rng::between(&mut r, 10_000, 2_000_000));
+        let factor = rng::between(&mut r, SLOW_FACTORS.0, SLOW_FACTORS.1) as u32;
+        s.faults.push(TimedFault {
+            at,
+            fault: Fault::SlowNode {
+                node,
+                duration,
+                factor,
+            },
+        });
+    }
+    s.faults.sort_by_key(|f| f.at);
+    s
+}
+
+/// Buggy seeds in 0..500 whose slow-only scenario fails.
+fn slow_failures() -> Vec<u64> {
+    let buggy = config("buggy").unwrap();
+    (0..500)
+        .filter(|&seed| {
+            let s = slow_scenario(seed);
+            assert!(
+                s.faults
+                    .iter()
+                    .all(|f| matches!(f.fault, Fault::SlowNode { .. }))
+            );
+            // Fenced never fails, slow or not.
+            assert_eq!(check_with(FENCED, s.clone()).unwrap(), Outcome::Completed);
+            match check_with(buggy, s).unwrap() {
+                Outcome::Completed => false,
+                Outcome::Violation { invariant, .. } => {
+                    assert_eq!(invariant, "no-stale-write", "seed {seed}");
+                    true
+                }
+                other => panic!("seed {seed}: {other:?}"),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn slowness_alone_causes_a_stale_write_and_fencing_stops_it() {
+    let failures = slow_failures();
+    println!(
+        "slow nodes only: {} of 500 buggy seeds fail, first {:?}",
+        failures.len(),
+        failures.first()
+    );
+    // Pinned for this build (4 windows, factors 5 to 50).
+    assert_eq!(failures.len(), 151);
+    assert_eq!(failures[0], 3);
+}
+
+const SLOW_NODE_FILE: &str = include_str!("../scenarios/slow-node.json");
+
+#[test]
+fn the_slow_node_gallery_file_is_the_shrunk_first_failing_seed() {
+    let buggy = config("buggy").unwrap();
+    let small = shrink_with(buggy, &slow_scenario(3)).unwrap();
+    // The file is that scenario, plus its comment.
+    let mut file: serde_json::Value = serde_json::from_str(SLOW_NODE_FILE).unwrap();
+    file.as_object_mut().unwrap().remove("comment");
+    assert_eq!(file, serde_json::to_value(&small).unwrap());
+    // It needs only slowness: no pause, no crash, nothing else.
+    assert!(!small.faults.is_empty());
+    assert!(
+        small
+            .faults
+            .iter()
+            .all(|f| matches!(f.fault, Fault::SlowNode { .. }))
+    );
+    let outcome = check("buggy", SLOW_NODE_FILE).unwrap();
+    assert!(
+        matches!(&outcome, Outcome::Violation { invariant, .. } if invariant == "no-stale-write"),
+        "{outcome:?}"
+    );
+    assert_eq!(check("fenced", SLOW_NODE_FILE).unwrap(), Outcome::Completed);
+}
