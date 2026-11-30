@@ -225,6 +225,24 @@ Requirements R1.6, R3 and R6.2, design sections 6, 8, 12 and 16.
 - [x] R1.6 lists the slow node; outputs of every variant unchanged on seeds
       0..200 plus 453, with and without `--swarm`
 
+## Lease reads (branch feat/lease-reads)
+Requirements R4.1 and R4.2, design sections 16 and 17.
+- [x] Flag `lease_reads`, shipped as variant `lease-reads`: heartbeat rounds
+      timed on the leader's clock, lease until start + 150 ms / 1.01 after a
+      majority answers, Gets from the applied map while it holds and an entry
+      of the leader's term is committed
+- [x] With `lease_reads` only: RequestVote ignored while leading, for 150 ms
+      after hearing from the leader, and for 150 ms after a restart
+      (dissertation 4.2.3); safety argument in section 17
+- [x] Tests: without ClockSkew, seeds 0..500 pass (no Unknown); normal
+      scenarios 0 of 500 fail (pinned); hand-built `lease-reads.json` fails on
+      linearizability, passes on correct and without its ClockSkew
+- [x] Speed-up measured: 2,473 Gets from the lease against 194 through the
+      log; mean Get answer 41.8 ms against 63.0 ms on correct
+- [x] Gallery and `compare.mjs` include `lease-reads.json` and the variant;
+      existing outputs unchanged on seeds 0..200 plus 453, with and without
+      `--swarm`
+
 ## Submit (Dec 3) - branch `feat/release`
 - [ ] README: what, why, live URL, quickstart, architecture, determinism rules,
       known limitations
