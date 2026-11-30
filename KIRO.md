@@ -1,0 +1,88 @@
+# How Kiro was used
+
+Evocation was built spec-first. Kiro implemented the milestones from the spec in `.kiro/specs/evocation/`, one branch and one pull request each, under two steering files. Claude (Anthropic's model, used as a separate reviewer) reviewed every PR and wrote the prompts.
+
+## Spec-driven development
+
+The spec lives in three files:
+
+- [`requirements.md`](.kiro/specs/evocation/requirements.md): numbered requirements (R1 simulator, R2 invariants and replay, R3 lock service, R4 Raft KV and linearizability, R5 shrinking, R6 CLI, web, hunt farm and docs).
+- [`design.md`](.kiro/specs/evocation/design.md): 19 numbered sections, from the event queue and random streams to each app, each fault and the web playground. Each section records the decisions, the limits and the measured results.
+- [`tasks.md`](.kiro/specs/evocation/tasks.md): one section per milestone or feature, each naming its branch, requirements and design sections, with checkboxes ticked only when done.
+
+**One PR per milestone.** Each prompt named a milestone, its requirements and its design sections. Kiro created the branch from an up-to-date `main`, read those sections, implemented and tested, ran `./check.sh`, committed in small steps and opened the PR with `gh`. It merged only after the review passed, with a merge commit. Fifteen PRs were merged this way:
+
+| PR | Milestone |
+|---|---|
+| #1 | M2: invariants and replay |
+| #2 | M3: lock service |
+| #3 | M5: shrinker and CLI |
+| #4 | M6: web playground, CI and Pages |
+| #5 | M4: Raft KV with the four safety invariants |
+| #6 | Linearizability checker |
+| #7 | Pruning of pending operations; `stale-reads` variant |
+| #8 | Amnesia fault; `amnesia` variant |
+| #9 | LyingDisk fault; `lying-fsync` variant |
+| #10 | Hand-built rare scenarios (Figure 8 and two test-only flags) |
+| #11 | Swarm mode |
+| #12 | DiskSnapshot and Rollback faults; `rollback` variant |
+| #13 | Web Scenarios gallery |
+| #14 | SlowNode fault |
+| #15 | Lease reads; `lease-reads` variant |
+
+**When the spec or the prompt was wrong, Kiro said so before coding.** The workflow steering requires it to stop and ask, and to update the spec in the same branch once the change is agreed. Examples:
+
+- **Stream key (PR #8).** The prompt asked for the Amnesia faults to use random stream key `(i, 2)`. Kiro found that key already used by the Cas look-back, so the faults would have shared a stream with client operations. It proposed `(i, 3)`. The full key list now sits in `generate_scenario` and design section 17.
+- **Event order (PR #8).** The prompt put `DiskWiped` right after `Crash`, which would have placed it before the crash's own `CrashLost` event. Kiro proposed logging it after all of the crash's events. The order is recorded in design section 8.
+- **Pass rule (PR #13).** The prompt required every gallery file to pass on the app's default variant. Kiro pointed out that this is impossible for `amnesia`, `lying-fsync` and `rollback`, because they run the correct servers. The agreed rule: those files fail `correct` the same way, and pass once their own environment faults are removed. It is written in design section 16, next to the gallery. The same PR corrected a requirement number (the web is R6.2, not R5).
+- **An unreachable target (PR #15).** The prompt required random seeds to break lease reads. Kiro measured none failing in 10,000 seeds (and none in 3,000 swarm seeds), explained why rate skew alone cannot break the lease, and asked how to proceed. The answer was a hand-built schedule, like Figure 8, and the spec records both the numbers and the reason.
+- **Stale spec text.** Design section 16 listed only two shrink seeds after more had been added. This was fixed on the next branch.
+
+## Steering
+
+- [`determinism.md`](.kiro/steering/determinism.md), always included. It holds the project's core promise (same scenario plus same build gives a byte-identical trace) and the rules that keep it: no wall clock, no ambient randomness, no threads or real I/O in a simulation, no `HashMap`, no global state, no floating point in decisions, and a build for `wasm32-unknown-unknown`. `clippy.toml` enforces part of it.
+  - Every PR that added something checked it the same way: it compared CLI outcomes and trace hashes of every existing variant with `main` (seeds 0..200 plus 453, later also with `--swarm`; up to 3,216 runs). They had to be byte-identical.
+- [`workflow.md`](.kiro/steering/workflow.md): one milestone at a time, branch and PR rules, merge commits, no attribution lines, never committing tool-specific files, and "done means" (`./check.sh` passes, new behaviour has tests, new dependencies only as the design names them).
+- **A rule added after a mistake.** In PR #12, the description told the story of seed 195 from the trace of its *shrunk* run, under the full seed's name. The two runs fail differently: the shrunk run's two leaders are n0 and n4, the full run's are n1 and n4. The reviewer caught it by reading the full trace. Kiro corrected the story event by event, and `workflow.md` gained a section "Stories":
+  > Every step-by-step story (PR descriptions, scenario comments, README, write-up) is checked against the trace of exactly the run it describes, event by event, with times, before it is written. Never tell a shrunk run's story under the original seed's name.
+
+  Every gallery story since then was written that way, and the web gallery test checks each story's form: timed steps, in order, ending at the violation.
+
+## Property-based testing
+
+The core uses `proptest`. Each property runs on random inputs, and failures are shrunk to a minimal counterexample:
+
+| Property | File | What it checks |
+|---|---|---|
+| `pops_in_time_then_push_order` | `core/src/queue.rs` | The event queue pops the earliest time first, and equal times in push order (the tie-break determinism relies on). |
+| `crash_returns_to_last_fsync` | `core/src/disk.rs` | After a crash that keeps nothing, the disk equals its state at the last `fsync`, whatever mix of writes, appends and deletes came before. |
+| `same_seed_same_trace` | `core/tests/determinism.rs` | Running the same random seed twice gives the same outcome and byte-identical JSON-lines traces. |
+| `saved_scenario_replays_identically` | `core/tests/determinism.rs` | A scenario saved as JSON and loaded again replays with the same trace hash. |
+| `hash_matches_its_original_definition` | `core/tests/determinism.rs` | The streamed trace hash equals the FNV-1a hash of the full JSON-lines text. |
+| `trace_survives_json_lines` | `core/tests/invariants.rs` | Writing a trace as JSON lines and reading it back loses nothing, including a final `Violation` entry. |
+| `shrinking_keeps_the_failure_never_grows_and_is_deterministic` | `core/tests/shrink.rs` | A shrunk scenario still fails the same invariant, only deletes faults and operations (never adds or changes them), never raises the deadline, and comes out the same when shrunk again. |
+
+Besides these, there are seeded random checks that are not proptest:
+- The linearizability pruning test compares verdicts before and after pruning on 100,000 random histories.
+- Every app test that runs hundreds of generated seeds works the same way: the seed is the random input, and a failure prints the seed that reproduces it.
+
+## What worked and what did not
+
+**Worked**
+- **The spec as the source of truth.** Every prompt pointed at requirement and design section numbers, so each change had a written place and a written reason. When numbers changed (detection counts, pinned seeds, measured speed-ups), the spec was updated in the same PR.
+- **Pushback before code.** The stream key, the event order, the pass rule and the lease-reads target above were all errors in the prompts. Kiro found each one by reading the existing code and spec, and asked instead of guessing.
+- **Byte-identical guarantees as a habit.** Because of the determinism steering, every new fault and variant was built so that existing traces could not move. Examples: new random domains and stream keys, and optional message fields left out of the JSON. Each PR proved it by comparison with `main`.
+- **Honest reports.** When a bug flag could not be caught (`accept_stale_appended` reached but never caught by generated seeds), Kiro reported it and weakened no test. The flag is now caught by a hand-built scenario.
+
+**Did not work, or needed a reviewer**
+- **The first planted lock-service bug failed for the wrong reason.** Some seeds failed with no faults at all, because a release could overtake its own write. A test passing on "a seed fails" was not proof that the intended bug was found. The reviewer found this by reading why each seed failed. The design (section 12) was changed to the textbook stale lock holder with a grace period.
+- **"Nothing more can be removed" is not "smallest".** The first shrinker (ddmin) left 3.58 faults on average over 277 failing seeds. An exhaustive comparison by the reviewer showed that much smaller results existed. A subset search before ddmin brought it to 2.43.
+- **Tests that pass while the code is wrong.** The reviewer broke the code on purpose ("sabotage"), and some breaks survived the tests. For example, a resource that never fsynced passed, because the invariant only read what was left on disk. Each case led to a test or to an accepted, documented gap.
+- **The wrong story** (PR #12, above): fixed by the new steering rule.
+- **Time lost on a headless-browser crash** (M6): over an hour spent on a Chromium "Target crashed" that was most likely memory pressure from old build folders in `/tmp`, not a code problem.
+
+## How this was built
+
+- **The first core commits were not written by Kiro.** These were M0 and M1 on Nov 28 (the workspace and simulator core, commit `f4d1e32`). They were written with Claude Code, before the rule that all implementation goes through Kiro. Claude also edited the `.kiro/` spec and steering that day.
+- **Every PR since was implemented by Kiro from the specs:** #1 to #15, and this release branch.
+- **Claude reviewed each PR and wrote the prompts.** It read the diff, ran `./check.sh`, wrote throwaway hostile tests and sabotage experiments on scratch copies, and checked the stories against the traces. It then handed back one prompt per round.

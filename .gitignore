@@ -25,3 +25,7 @@ rustc-ice-*.txt
 
 # wasm-pack output for the playground (built in CI)
 web/static/pkg/
+
+# Files the README quickstart writes in the repository root
+/min.json
+/trace.jsonl

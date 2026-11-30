@@ -1,1 +1,194 @@
-# evocation
+# Evocation
+
+Deterministic simulation testing for distributed algorithms: a whole cluster in one process, on virtual time, driven by one seed.
+
+**Live playground:** https://rustiqz.github.io/evocation/
+
+## The problem
+
+Distributed-systems bugs hide in rare orderings of crashes, delays, pauses and partitions. On real machines you see such a bug once, in production or in a long test run, and then you cannot make it happen again. The logs show what went wrong, but not the exact interleaving that caused it.
+
+Evocation is for engineers who build or learn consensus, distributed locks and replicated storage, and want to see those bugs happen, again and again, on demand.
+
+## What Evocation does
+
+- **One process, one thread, virtual time.** Every node of the cluster runs in the same process. Time jumps from event to event, so ten simulated seconds take milliseconds.
+- **A simulated world.** The network drops, duplicates, delays and reorders messages, and partitions cut links. The disk loses unsynced writes on a crash, or keeps a random prefix of them (torn writes). Nodes crash, restart, pause and have skewed clocks.
+- **One seed.** All randomness comes from the seed. The same seed and the same build give a byte-identical trace, so every failure replays exactly.
+- **Checks.** Invariants run after every event; a linearizability checker examines the client history at the end of each run.
+- **Shrinking.** A failing scenario is cut down to the few faults and operations that still break the same invariant.
+
+The idea comes from FoundationDB's [simulation testing](https://apple.github.io/foundationdb/testing.html) and TigerBeetle's [VOPR](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/internals/vopr.md). Evocation is a lean take on the same idea, small enough to read and learn from.
+
+## Quickstart
+
+You need Rust 1.98 (the version CI uses) and Cargo. Run every command from the repository root.
+
+```sh
+git clone https://github.com/rustiqz/evocation.git
+cd evocation
+cargo build --release
+cargo test --workspace
+```
+
+Hunt: check seeds 0 to 9999 of the lock service in parallel. The command reports the lowest failing seed (11), plus a replay and a shrink command for it:
+
+```sh
+target/release/evocation hunt --app lock-service --seeds 0..10000
+```
+
+Shrink seed 453 from 12 faults to 1 (a single pause), and save the result:
+
+```sh
+target/release/evocation shrink --app lock-service --seed 453 --out min.json
+```
+
+Replay the saved scenario. Every replay prints the same outcome and trace hash (`711e8d6b9d40977d` on this build):
+
+```sh
+target/release/evocation replay --app lock-service --file min.json
+```
+
+The same scenario passes once the resource checks fencing tokens:
+
+```sh
+target/release/evocation replay --app lock-service --variant fenced --file min.json
+```
+
+Run one seed and write its trace as JSON lines:
+
+```sh
+target/release/evocation run --app raft-kv --variant stale-reads --seed 53 --trace trace.jsonl
+```
+
+`evocation list` shows every app and variant. Exit codes: 0 when nothing failed, 1 when a run violated an invariant or hit the event limit, 2 for usage or input errors.
+
+`./demo.sh` runs the whole tour (about 4 seconds on 8 cores). The full check (`./check.sh`) also needs `rustup component add clippy rustfmt` and `rustup target add wasm32-unknown-unknown`.
+
+## The two apps
+
+Both apps are built on the same core, in separate folders: `apps/lock-service` and `apps/raft-kv`. Each has variants: versions of the same app with one rule broken, or run in a broken environment. The counts below are failing seeds out of 0..499, from `evocation run` on this build.
+
+### Lock service (`apps/lock-service`)
+
+A coordinator grants a lease with a fencing token (a number that always increases). Lockers hold the lease, do some work and write to a resource. The planted bug is a check-then-act gap: a locker checks its lease and then writes, but nothing guards the moment the write arrives.
+
+| Variant | What it breaks | What catches it | Seeds 0..499 |
+|---|---|---|---|
+| `buggy` (default) | The resource accepts every write, so a holder paused or slowed past its lease writes after a newer holder | Invariant `no-stale-write` | 22 fail, first seed 11 |
+| `fenced` | Nothing: the resource rejects a token lower than the highest it has accepted | (passes) | 0 fail |
+
+### Raft KV (`apps/raft-kv`)
+
+Five servers run Raft (leader election, log replication, persistence) under a key-value store with `get`, `put` and `cas`. Four invariants check election safety, log matching, leader completeness and state-machine safety after every event. A linearizability checker (Wing and Gong search with memoization) checks the clients' history at the end.
+
+| Variant | What it breaks | What catches it | Seeds 0..499 |
+|---|---|---|---|
+| `correct` (default) | Nothing | (passes) | 0 fail |
+| `stale-reads` | A leader answers `get` from its own map, without the log | Linearizability only: the logs stay correct | 8 fail, first seed 53 |
+| `amnesia` | Environment: a server restarts with an empty disk under the same identity | `leader-completeness` (13), `state-machine-safety` (1) | 14 fail, first seed 17 |
+| `lying-fsync` | Environment: for a while, `fsync` returns without saving, then the node loses power | `leader-completeness` | 7 fail, first seed 0 |
+| `rollback` | Environment: a server is restored from an old snapshot of its disk | `leader-completeness` (24), `election-safety` (1), `state-machine-safety` (2) | 27 fail, first seed 19 |
+| `figure-8` | A leader commits entries of older terms by counting copies (Raft paper, section 5.4.2) | `leader-completeness`, with the hand-built schedule only | 0 fail (0 of 10,000) |
+| `lease-reads` | Leaders answer reads from a lease timed on their own clock (dissertation, section 6.4.1); correct only while clocks drift less than 1% | Linearizability, with the hand-built schedule only | 0 fail (0 of 10,000) |
+
+`amnesia`, `lying-fsync` and `rollback` run the correct servers: only the environment is broken. Raft assumes that what a server saved stays saved, and these faults break that assumption.
+
+## The fault model
+
+Random faults, drawn from the seed (12 per scenario in both apps):
+
+- **Crash** and restart: volatile state is lost, and unsynced writes are lost or torn.
+- **Pause** (think of a long garbage-collection pause): the node's events wait until it resumes.
+- **Partition** of a group of nodes, and **CutLink**, one direction of one link.
+- **ClockSkew**: a node's clock jumps and runs fast or slow.
+- **SetNet**: a network storm with longer delays, 20% drops and 10% duplicates.
+
+Environment faults, never generated at random; a variant adds them on purpose:
+
+- **Amnesia**: crash, erase the whole disk, restart under the same identity.
+- **LyingDisk**: for a while, `fsync` returns as usual but saves nothing.
+- **DiskSnapshot** and **Rollback**: copy a node's durable state, and later restore it.
+- **SlowNode**: for a while, every message to or from a node takes a multiple of its normal delay (fail-slow hardware).
+
+**Swarm mode** (`--swarm` on `run`, `hunt` and `shrink`) follows swarm testing ([Groce et al., ISSTA 2012](https://doi.org/10.1145/2338965.2336763)). Each seed turns on only a random subset of the six random fault kinds, and picks 6, 12, 24 or 48 faults. Over seeds 0..2999 it finds more failures where a bug needs a lot of one fault (`amnesia`: 161 failing seeds against 110), and fewer where it needs a fault that half the swarm seeds switch off (lock service `buggy`, which needs pauses: 60 against 80). It is opt-in: without the flag, every scenario and hash stays the same.
+
+## The gallery
+
+Eight scenario files are built into the web playground's Scenarios picker. Each one has a `comment` field with its story, step by step, every step starting with its time. Every story was checked against the trace of exactly that file. Replay any of them with `evocation replay --app A --variant V --file PATH`.
+
+| File | App, variant | What happens |
+|---|---|---|
+| `apps/raft-kv/scenarios/figure-8.json` | raft-kv, `figure-8` | Hand-built Figure 8: an old-term entry committed by counting copies is missing from the next leader's log |
+| `apps/lock-service/scenarios/stale-write.json` | lock-service, `buggy` | Seed 453 shrunk to one pause: a paused holder writes with token 1 after tokens 2 and 3 |
+| `apps/lock-service/scenarios/slow-node.json` | lock-service, `buggy` | No fault but slowness: a write slowed 28 times arrives after its lease ended and a newer holder wrote |
+| `apps/raft-kv/scenarios/stale-reads.json` | raft-kv, `stale-reads` | Seed 53 shrunk: a leader cut off by a partition answers a read with a value that was already overwritten |
+| `apps/raft-kv/scenarios/amnesia.json` | raft-kv, `amnesia` | Seed 17 shrunk: three wiped disks leave a committed entry on one server, and a leader is elected without it |
+| `apps/raft-kv/scenarios/lying-fsync.json` | raft-kv, `lying-fsync` | Seed 0 shrunk: a server acknowledges an entry its disk never saved, loses power, and the entry is lost |
+| `apps/raft-kv/scenarios/rollback.json` | raft-kv, `rollback` | Seed 19 shrunk: two servers restored to term-1 snapshots lose a committed entry, and one of them is elected leader without it |
+| `apps/raft-kv/scenarios/lease-reads.json` | raft-kv, `lease-reads` | Hand-built: a leader's clock jumps back 0.5 s, so it trusts an expired lease and serves a stale read |
+
+**Random seeds never fail; the written-down schedule fails every time.** `hunt --variant figure-8 --seeds 0..10000` finds nothing, although the bug changes the run on 444 of those seeds. `figure-8.json` fails `leader-completeness` at 1.149 s on every replay, with the same trace hash. Lease reads are the same: no failure in 10,000 normal seeds or 3,000 swarm seeds, yet `lease-reads.json` fails every time. Some bugs need an order of events that random faults almost never produce, and a scenario file can write that order down.
+
+```sh
+target/release/evocation hunt --app raft-kv --variant figure-8 --seeds 0..10000
+target/release/evocation replay --app raft-kv --variant figure-8 --file apps/raft-kv/scenarios/figure-8.json
+```
+
+## Real incidents these scenarios echo
+
+| Scenario | Real-world counterpart |
+|---|---|
+| `stale-write.json` (pause past a lease) | Martin Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html) (2016): a client paused by garbage collection past its lease writes anyway, a problem HBase used to have. His fix is the fencing token the `fenced` variant uses. |
+| `slow-node.json` (slow node) | Gunawi et al., [Fail-Slow at Scale](https://www.usenix.org/conference/fast18/presentation/gunawi) (FAST 2018): a study of 101 reports of fail-slow hardware from 12 institutions. The same Kleppmann article cites a GitHub incident in which packets were delayed in the network for about 90 seconds. |
+| `stale-reads.json` (reads from a deposed leader) | Kyle Kingsbury, [Jepsen: etcd and Consul](https://aphyr.com/posts/316-jepsen-etcd-and-consul) (2014): "consistent" reads returned the local state of any node that believed it was leader, so an old leader cut off by a partition served stale reads. |
+| `amnesia.json` (empty disk, same identity) | The etcd v2.3 [administration guide](https://etcd.io/docs/v2.3/admin_guide/) says a member whose data directory is lost must be removed from the cluster and re-added with an empty one. Alagappan et al., [Protocol-Aware Recovery for Consensus-Based Storage](https://www.usenix.org/conference/fast18/presentation/alagappan) (FAST 2018), show that unmodified LogCabin and ZooKeeper can lose data after storage faults. |
+| `lying-fsync.json` (fsync that saves nothing) | PostgreSQL, ["fsyncgate 2018"](https://wiki.postgresql.org/wiki/Fsync_Errors): after a failed write-back, Linux could report a later `fsync` as successful although the data had been dropped. |
+| `rollback.json` (restore from an old backup) | The same etcd [administration guide](https://etcd.io/docs/v2.3/admin_guide/) warns against restarting a member from an out-of-date backup: the member had agreed to store data through Raft and rejoins without it. |
+| `figure-8.json` | Ongaro and Ousterhout, [In Search of an Understandable Consensus Algorithm](https://raft.github.io/raft.pdf) (2014), section 5.4.2 and Figure 8: why counting replicas is not enough to commit entries from earlier terms. The production analogue is Apache Kafka's [KIP-101](https://cwiki.apache.org/confluence/display/KAFKA/KIP-101+-+Alter+Replication+Protocol+to+use+Leader+Epoch+rather+than+High+Watermark+for+Truncation): truncating to the high watermark let a fast leader change lose a committed message, and replica logs could diverge after multiple hard failures. The fix marks every message with a leader epoch, the same idea as Raft's terms. |
+| `lease-reads.json` (clock beyond the assumed bound) | Jepsen, [CockroachDB beta-20160829](https://jepsen.io/analyses/cockroachdb-beta-20160829) (2017): linearizability violations such as stale reads can occur when the clock offset exceeds CockroachDB's configured threshold. Lease reads are from Ongaro's [dissertation](https://github.com/ongardie/dissertation), section 6.4.1. |
+
+## Architecture
+
+```
+core/               evocation-core: simulator, network, disk, faults, invariants,
+                    trace, shrinker, linearizability checker
+apps/lock-service/  lease lock with fencing tokens (depends on core, serde, serde_json)
+apps/raft-kv/       Raft key-value store (depends on core, serde, serde_json)
+cli/                the evocation command (the only crate with files and threads)
+web/                WASM wrapper and the static playground (web/static/)
+.kiro/              specs and steering
+```
+
+- **Nodes** implement a small `Node` trait (start, restart, message, request and timer handlers) and act only through a `Ctx`: send, respond, set timers, read the virtual clock and the disk, draw random numbers.
+- **The `AppSpec` boundary.** Each app is generic inside: its own node, message and request types. It hands the front ends an `AppSpec` of plain functions over scenario JSON: `generate`, `generate_swarm`, `run`, `check` and `shrink`. The CLI and the web call the same functions.
+- **The trace** records every event (sends, deliveries, drops, timers, faults, disk operations, node state snapshots) and is written as JSON lines. Its hash is the FNV-1a hash of those lines, a short fingerprint of the whole run.
+- **The CLI and WASM agree.** `web/compare.mjs` runs on every pull request in CI. It checks that the browser build and the CLI give the same outcome and trace hash for every variant of both apps on seeds 0..199 plus 453. It also checks that they produce the same shrunk scenarios for the pinned seeds, and that every gallery file replays identically in both.
+- **The playground** (`web/static/`) is plain HTML, CSS and JavaScript over the WASM build, with hunt and shrink in a Web Worker. It is deployed to GitHub Pages and needs no server.
+
+## Determinism rules
+
+Same scenario plus same build gives a byte-identical trace. To keep that promise, code in `core/` and `apps/` follows these rules ([full version](.kiro/steering/determinism.md)):
+
+- no wall clock: use the node's virtual clock (`ctx.now()`);
+- no ambient randomness: every random draw comes from a ChaCha8 stream keyed by the seed and its use;
+- no threads, async or real I/O inside a simulation;
+- no `HashMap` or `HashSet`: use `BTreeMap`, `BTreeSet` or `Vec`;
+- no global mutable state;
+- no floating point in simulation decisions: probabilities are integer parts per million;
+- the core and the apps must build for `wasm32-unknown-unknown`.
+
+`clippy.toml` rejects `HashMap`, `HashSet`, `Instant`, `SystemTime` and `thread::spawn`, and `./check.sh` runs clippy with warnings as errors.
+
+## What it cannot see
+
+- **Wrong code that random faults never reach.** `figure-8` and `lease-reads` pass 10,000 random seeds and fail only with a hand-built schedule. Of the test-only bug flags, `forget_vote_on_restart` is caught only by a hand-built split-vote scenario; `commit_unvouched` by 1 generated seed in 2,000; `accept_stale_appended` by none. Hand-built files (`stale-appended.json`, `commit-unvouched.json`) catch the last two. `keep_vote_on_new_term`, a liveness bug, is caught only by a convergence test, not by an invariant. "10,000 seeds clean" says as much about the fault generator as about the code.
+- **Performance and load failures.** The checks catch wrong answers, not slow ones. With slow nodes, correct Raft stays safe while its mean answer time rises from 64.8 ms to 78.8 ms and 761 fewer operations get a real answer; nothing flags it.
+- **Your production code.** Evocation tests models written against its `Node` API, not real binaries, real kernels or real disks. The window of an asynchronous `fsync` still in flight is not modelled, and neither is silent data corruption.
+- **Thin clients.** Clients do not retry or follow the leader hint, so most Raft operations are answered "not leader"; safety is checked on every operation that completes.
+- **Smallest failures.** The shrinker removes faults until none can go, which is not always the smallest scenario that fails.
+- **One build.** A seed means the same run only on the same build. A change to timing or message handling can move it, so pinned seeds and hand-built schedules are checked by tests.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
