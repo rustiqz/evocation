@@ -51,7 +51,7 @@ macro_rules! gallery_file {
     };
 }
 
-const GALLERY: [GalleryFile; 7] = [
+const GALLERY: [GalleryFile; 8] = [
     gallery_file!(
         "raft-kv",
         "figure-8",
@@ -82,6 +82,11 @@ const GALLERY: [GalleryFile; 7] = [
         "raft-kv",
         "rollback",
         "apps/raft-kv/scenarios/rollback.json"
+    ),
+    gallery_file!(
+        "raft-kv",
+        "lease-reads",
+        "apps/raft-kv/scenarios/lease-reads.json"
     ),
 ];
 

@@ -28,7 +28,7 @@ const APPS = [
   { app: "lock-service", variants: ["buggy", "fenced"], shrinks: [{ variant: "buggy", seeds: ["11", "453"] }] },
   {
     app: "raft-kv",
-    variants: ["correct", "stale-reads", "amnesia", "lying-fsync", "figure-8", "rollback"],
+    variants: ["correct", "stale-reads", "amnesia", "lying-fsync", "figure-8", "rollback", "lease-reads"],
     shrinks: [
       { variant: "stale-reads", seeds: ["53"] },
       { variant: "amnesia", seeds: ["17"] },
