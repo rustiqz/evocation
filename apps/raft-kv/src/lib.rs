@@ -106,6 +106,11 @@ pub enum Msg {
         prev_term: u64,
         entries: Vec<Entry>,
         commit: u64,
+        /// With `lease_reads`: the heartbeat round this message belongs to,
+        /// echoed in the reply. Left out of the JSON when `None`, so every
+        /// other variant sends exactly what it sent before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round: Option<u64>,
     },
     /// Follower to leader. On success, `matched` is the last index the
     /// follower now holds in agreement with the leader.
@@ -113,6 +118,9 @@ pub enum Msg {
         term: u64,
         success: bool,
         matched: u64,
+        /// The `round` of the AppendEntries this answers (see above).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round: Option<u64>,
     },
 }
 
@@ -166,6 +174,14 @@ pub(crate) struct Bugs {
     /// correct, so the four invariants cannot see it; only the clients can.
     /// Shipped as variant `stale-reads`.
     pub stale_reads: bool,
+    /// Lease-based reads (Raft dissertation, section 6.4.1). A leader whose
+    /// heartbeat round was acknowledged by a majority holds a lease, timed on
+    /// its own clock, and answers a `Get` from its applied map while it
+    /// holds. Followers refuse votes for a minimum election timeout after
+    /// hearing from a leader, so no rival can win during the lease. Correct
+    /// only while clocks drift less than `MAX_DRIFT`; the `ClockSkew` faults
+    /// break that assumption. Shipped as variant `lease-reads`.
+    pub lease_reads: bool,
     /// Leader: commit an entry of an older term as soon as a majority stores
     /// it, the mistake of the Raft paper's Figure 8 (section 5.4.2). A later
     /// leader can still overwrite such an entry. Random seeds almost never
@@ -197,13 +213,14 @@ const MAX_NODES: u32 = 16;
 const MAX_EVENTS: u64 = 200_000;
 
 /// `correct` first: it is the default.
-const VARIANTS: [&str; 6] = [
+const VARIANTS: [&str; 7] = [
     "correct",
     STALE_READS,
     AMNESIA,
     LYING_FSYNC,
     FIGURE_8,
     ROLLBACK,
+    LEASE_READS,
 ];
 const STALE_READS: &str = "stale-reads";
 /// Correct servers, plus faults that wipe a server's disk.
@@ -216,6 +233,8 @@ const LYING_FSYNC: &str = "lying-fsync";
 const LYING_WINDOWS: u64 = 8;
 /// Leaders commit entries of older terms by counting copies.
 const FIGURE_8: &str = "figure-8";
+/// Leaders answer reads from a clock-timed lease (`lease_reads`).
+const LEASE_READS: &str = "lease-reads";
 /// Correct servers, restored now and then from an old snapshot of their disk.
 const ROLLBACK: &str = "rollback";
 /// Snapshot-and-rollback pairs in variant `rollback`.
@@ -403,6 +422,10 @@ fn bugs_of(variant: &str) -> Result<Bugs, String> {
             stale_reads: true,
             ..Bugs::default()
         }),
+        LEASE_READS => Ok(Bugs {
+            lease_reads: true,
+            ..Bugs::default()
+        }),
         FIGURE_8 => Ok(Bugs {
             commit_old_terms_by_count: true,
             ..Bugs::default()
@@ -414,7 +437,8 @@ fn bugs_of(variant: &str) -> Result<Bugs, String> {
     }
 }
 
-/// `correct`, `stale-reads` and `figure-8` get the same scenario for a seed;
+/// `correct`, `stale-reads`, `figure-8` and `lease-reads` get the same
+/// scenario for a seed;
 /// `amnesia`, `lying-fsync` and `rollback` get that scenario plus their own
 /// extra faults.
 fn generate(variant: &str, seed: u64) -> Result<String, String> {

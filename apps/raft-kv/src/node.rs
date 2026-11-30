@@ -8,7 +8,7 @@
 //! before that state is durable. (A crash can only happen between handlers.)
 
 use crate::{Bugs, Command, Entry, Msg, Request, Response, Timer};
-use evocation_core::{Ctx, Duration, Node, NodeId, RequestId, TimerId};
+use evocation_core::{Ctx, Duration, Node, NodeId, RequestId, Time, TimerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +26,20 @@ const ELECTION_MIN_MS: u64 = 150;
 const ELECTION_MAX_MS: u64 = 300;
 /// How often a leader sends heartbeats (well below the election timeout).
 const HEARTBEAT: Duration = Duration::millis(50);
+/// `lease_reads`: the largest relative clock drift assumed, in parts per
+/// million (1%): no clock runs more than 1% faster than another.
+pub(crate) const MAX_DRIFT_PPM: u64 = 10_000;
+/// `lease_reads`: how long a lease lasts on the leader's clock, from the start
+/// of a heartbeat round a majority acknowledged: the minimum election timeout
+/// divided by `1 + MAX_DRIFT` (148,514 us).
+pub(crate) const LEASE: Duration =
+    Duration(ELECTION_MIN_MS * 1000 * 1_000_000 / (1_000_000 + MAX_DRIFT_PPM));
+/// `lease_reads`: a follower refuses votes for this long after hearing from
+/// its leader (and after a restart), on its own clock.
+const NO_VOTES_AFTER_LEADER: Duration = Duration::millis(ELECTION_MIN_MS);
+/// Note logged when a leader answers a `Get` from its lease.
+pub(crate) const LEASE_NOTE: &str = "lease read";
+
 /// Most entries in one AppendEntries. Small, so a follower that is behind
 /// catches up over several rounds and that path is exercised too.
 const MAX_BATCH: usize = 4;
@@ -60,6 +74,13 @@ pub(crate) enum Role {
         /// Client commands this leader appended and still has to answer,
         /// by log index. Dropped if it steps down: their outcome is unknown.
         waiting: BTreeMap<u64, RequestId>,
+        /// `lease_reads`: heartbeat rounds not yet acknowledged by a
+        /// majority: round -> (start on our clock, followers that answered).
+        rounds: BTreeMap<u64, (Time, BTreeSet<NodeId>)>,
+        next_round: u64,
+        /// `lease_reads`: reads may be served from our map until this time
+        /// on our clock (and once an entry of our term is committed).
+        lease_until: Option<Time>,
     },
 }
 
@@ -84,6 +105,9 @@ pub struct RaftNode {
     heartbeat_timer: Option<TimerId>,
     /// Durable state changed in this handler and must be saved.
     dirty: bool,
+    /// When we last heard from the current leader (or restarted), on our own
+    /// clock. Only `lease_reads` uses it.
+    last_heard: Option<Time>,
 }
 
 impl RaftNode {
@@ -103,6 +127,7 @@ impl RaftNode {
             election_timer: None,
             heartbeat_timer: None,
             dirty: false,
+            last_heard: None,
         }
     }
 
@@ -280,6 +305,9 @@ impl RaftNode {
             next: self.peers.iter().map(|&p| (p, next_index)).collect(),
             matched: self.peers.iter().map(|&p| (p, 0)).collect(),
             waiting: BTreeMap::new(),
+            rounds: BTreeMap::new(),
+            next_round: 0,
+            lease_until: None,
         };
         self.leader = Some(self.id);
         ctx.note(format!("leader for term {}", self.term));
@@ -303,13 +331,88 @@ impl RaftNode {
     }
 
     fn broadcast(&mut self, ctx: &mut Ctx<Self>) {
+        let round = self.start_round(ctx);
         for peer in self.peers.clone() {
-            self.send_append(ctx, peer);
+            self.send_append(ctx, peer, round);
         }
     }
 
+    /// `lease_reads`: a broadcast is a heartbeat round. Note its start on our
+    /// clock; once a majority answers, the lease runs from there. Rounds too
+    /// old to extend the lease are dropped.
+    fn start_round(&mut self, ctx: &mut Ctx<Self>) -> Option<u64> {
+        if !self.bugs.lease_reads {
+            return None;
+        }
+        let now = ctx.now();
+        let alone = self.majority() == 1;
+        let Role::Leader {
+            rounds,
+            next_round,
+            lease_until,
+            ..
+        } = &mut self.role
+        else {
+            return None;
+        };
+        rounds.retain(|_, (start, _)| *start + LEASE > now);
+        let round = *next_round;
+        *next_round += 1;
+        if alone {
+            *lease_until = Some(now + LEASE); // we are the whole majority
+        } else {
+            rounds.insert(round, (now, BTreeSet::new()));
+        }
+        Some(round)
+    }
+
+    /// `lease_reads`: `from` answered heartbeat `round` in our term. If that
+    /// makes a majority, hold the lease until the round's start + `LEASE`.
+    fn count_ack(&mut self, from: NodeId, round: u64) {
+        let majority = self.majority();
+        let Role::Leader {
+            rounds,
+            lease_until,
+            ..
+        } = &mut self.role
+        else {
+            return;
+        };
+        let Some((start, acks)) = rounds.get_mut(&round) else {
+            return;
+        };
+        acks.insert(from);
+        if acks.len() + 1 >= majority {
+            let until = *start + LEASE;
+            *lease_until = Some(lease_until.map_or(until, |u| u.max(until)));
+            // Older rounds started earlier: they cannot extend it further.
+            rounds.retain(|&r, _| r > round);
+        }
+    }
+
+    /// `lease_reads`: may we answer a read from our own map now? Only within
+    /// the lease, and only once an entry of our own term is committed (until
+    /// then our map may lack entries an earlier leader committed).
+    fn lease_holds(&self, now: Time) -> bool {
+        let Role::Leader { lease_until, .. } = &self.role else {
+            return false;
+        };
+        lease_until.is_some_and(|until| now < until) && self.term_at(self.commit) == self.term
+    }
+
+    /// `lease_reads`: ignore RequestVote while we lead, or for a minimum
+    /// election timeout after hearing from our leader or restarting (Raft
+    /// dissertation, section 4.2.3). This is what stops a rival from winning
+    /// while a leader's lease holds.
+    fn refuses_votes(&self, now: Time) -> bool {
+        self.is_leader()
+            || self
+                .last_heard
+                .is_some_and(|t| now < t + NO_VOTES_AFTER_LEADER)
+    }
+
     /// Leader: send `to` the entries it is missing (or a heartbeat).
-    fn send_append(&self, ctx: &mut Ctx<Self>, to: NodeId) {
+    fn send_append(&self, ctx: &mut Ctx<Self>, to: NodeId, round: Option<u64>) {
         let Role::Leader { next, .. } = &self.role else {
             return;
         };
@@ -328,6 +431,7 @@ impl RaftNode {
                 prev_term: self.term_at(prev_index),
                 entries,
                 commit: self.commit,
+                round,
             },
         );
     }
@@ -342,6 +446,7 @@ impl RaftNode {
         prev_term: u64,
         entries: Vec<Entry>,
         commit: u64,
+        round: Option<u64>,
     ) {
         let reply = |ctx: &mut Ctx<Self>, term, success, matched| {
             ctx.send(
@@ -350,6 +455,7 @@ impl RaftNode {
                     term,
                     success,
                     matched,
+                    round,
                 },
             );
         };
@@ -361,6 +467,7 @@ impl RaftNode {
             self.step_down(ctx, term);
         }
         self.leader = Some(from);
+        self.last_heard = Some(ctx.now());
         self.reset_election_timer(ctx);
 
         // The consistency check: our log must hold the leader's entry at
@@ -407,9 +514,18 @@ impl RaftNode {
         term: u64,
         success: bool,
         matched: u64,
+        round: Option<u64>,
     ) {
         if term != self.term && !self.bugs.accept_stale_appended {
             return; // a reply from an older term
+        }
+        // Any answer in our term means `from` accepted us as leader when it
+        // got that round, success or not.
+        if let Some(round) = round
+            && term == self.term
+            && self.bugs.lease_reads
+        {
+            self.count_ack(from, round);
         }
         let Role::Leader {
             next, matched: m, ..
@@ -436,7 +552,7 @@ impl RaftNode {
             self.advance_commit(ctx);
         }
         if more {
-            self.send_append(ctx, from); // keep going until it has everything
+            self.send_append(ctx, from, None); // keep going until it has everything
         }
     }
 
@@ -528,10 +644,21 @@ impl Node for RaftNode {
             durable.voted_for
         };
         self.log = durable.log;
+        // We may have acknowledged a leader's heartbeat just before the
+        // crash, so refuse votes for a while as if we had just heard from it.
+        if self.bugs.lease_reads {
+            self.last_heard = Some(ctx.now());
+        }
         self.reset_election_timer(ctx);
     }
 
     fn on_message(&mut self, ctx: &mut Ctx<Self>, from: NodeId, msg: Msg) {
+        if self.bugs.lease_reads
+            && matches!(msg, Msg::RequestVote { .. })
+            && self.refuses_votes(ctx.now())
+        {
+            return; // not even its term: ignoring a message is always safe
+        }
         if msg.term() > self.term {
             self.step_down(ctx, msg.term());
         }
@@ -548,12 +675,16 @@ impl Node for RaftNode {
                 prev_term,
                 entries,
                 commit,
-            } => self.on_append_entries(ctx, from, term, prev_index, prev_term, entries, commit),
+                round,
+            } => self.on_append_entries(
+                ctx, from, term, prev_index, prev_term, entries, commit, round,
+            ),
             Msg::Appended {
                 term,
                 success,
                 matched,
-            } => self.on_appended(ctx, from, term, success, matched),
+                round,
+            } => self.on_appended(ctx, from, term, success, matched, round),
         }
         self.finish(ctx);
     }
@@ -574,6 +705,16 @@ impl Node for RaftNode {
             // leader that was deposed without hearing of it, or a new leader
             // that has not yet applied its predecessor's last writes, answers
             // with an old value.
+            ctx.respond(id, Response::Value(self.kv.get(key).cloned()));
+            return;
+        }
+        if self.bugs.lease_reads
+            && let Request::Get { key } = &request
+            && self.lease_holds(ctx.now())
+        {
+            // While the lease holds no other server can be leader, so our
+            // map has every committed write (if the clocks are good).
+            ctx.note(format!("{LEASE_NOTE}: client {} op {}", id.client.0, id.op));
             ctx.respond(id, Response::Value(self.kv.get(key).cloned()));
             return;
         }

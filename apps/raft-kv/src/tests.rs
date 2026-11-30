@@ -18,6 +18,7 @@ const CORRECT: Bugs = Bugs {
     accept_stale_appended: false,
     keep_vote_on_new_term: false,
     stale_reads: false,
+    lease_reads: false,
     commit_old_terms_by_count: false,
 };
 
