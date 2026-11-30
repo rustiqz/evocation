@@ -1050,7 +1050,7 @@ fn amnesia_breaks_correct_servers_and_the_invariants_notice() {
 
 #[test]
 fn shrinking_an_amnesia_failure_keeps_a_wipe_and_the_invariant() {
-    let big = scenario_of(AMNESIA, 17);
+    let big = scenario_of(AMNESIA, 17, false);
     let small = shrink_with(CORRECT, &big).unwrap();
     let outcome = check_with(CORRECT, small.clone()).unwrap();
     assert_eq!(violated(&outcome), Some(LEADER_COMPLETENESS));
@@ -1148,7 +1148,7 @@ fn a_lying_fsync_breaks_correct_servers_and_the_invariants_notice() {
 
 #[test]
 fn shrinking_a_lying_fsync_failure_keeps_a_lying_disk_and_the_invariant() {
-    let big = scenario_of(LYING_FSYNC, 0);
+    let big = scenario_of(LYING_FSYNC, 0, false);
     let small = shrink_with(CORRECT, &big).unwrap();
     let outcome = check_with(CORRECT, small.clone()).unwrap();
     assert_eq!(violated(&outcome), Some(LEADER_COMPLETENESS));
@@ -1222,4 +1222,45 @@ fn an_unvouched_commit_applies_a_stale_entry() {
         ..CORRECT
     };
     fails_only_with(COMMIT_UNVOUCHED_FILE, bugs, STATE_MACHINE_SAFETY);
+}
+
+// ----- swarm mode -----
+
+#[test]
+fn a_swarm_scenario_swaps_only_the_random_faults() {
+    for seed in [0, 7, 53, 453] {
+        let swarm = evocation_core::Swarm::of(seed, NODES);
+        for variant in VARIANTS {
+            let json = generate_swarm(variant, seed).unwrap();
+            assert_eq!(json, generate_swarm(variant, seed).unwrap());
+            let s: Scenario<Request> = serde_json::from_str(&json).unwrap();
+            let normal = scenario_of(variant, seed, false);
+            // Same ops, same settings.
+            assert_eq!(s.ops, normal.ops);
+            assert_eq!(
+                (s.nodes, s.deadline, s.torn_writes),
+                (NODES, DEADLINE, true)
+            );
+            // The faults a variant adds on purpose are still there...
+            let plain = Scenario::<Request>::new(seed, NODES, DEADLINE);
+            let extra = match variant {
+                AMNESIA => with_amnesia(plain, AMNESIA_FAULTS).faults,
+                LYING_FSYNC => with_lying_disks(plain, LYING_WINDOWS).faults,
+                _ => Vec::new(),
+            };
+            let mut rest = s.faults.clone();
+            for f in &extra {
+                let at = rest
+                    .iter()
+                    .position(|g| g == f)
+                    .expect("variant fault kept");
+                rest.remove(at);
+            }
+            // ...and the rest is the swarm: its count, only its kinds.
+            assert_eq!(rest.len() as u32, swarm.count, "{variant} seed {seed}");
+            for f in &rest {
+                assert!(swarm.kinds.contains(&f.fault.random_kind().unwrap()));
+            }
+        }
+    }
 }

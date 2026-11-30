@@ -199,14 +199,28 @@ fn config(variant: &str) -> Result<Config, String> {
 /// A scenario for `seed`: five nodes, torn writes, and a dozen random faults
 /// (crashes, pauses, partitions, clock skew, network storms) over ten seconds.
 fn generate_scenario(seed: u64) -> Scenario<()> {
+    scenario_with(seed, false)
+}
+
+/// The same, or in swarm mode a seed-chosen mix and number of random faults.
+fn scenario_with(seed: u64, swarm: bool) -> Scenario<()> {
     let mut scenario = Scenario::new(seed, 5, Time(10_000_000));
     scenario.torn_writes = true;
-    scenario.with_random_faults(12)
+    if swarm {
+        scenario.with_swarm_faults()
+    } else {
+        scenario.with_random_faults(12)
+    }
 }
 
 fn generate(variant: &str, seed: u64) -> Result<String, String> {
     config(variant)?; // reject unknown variants even though both share a scenario
     serde_json::to_string(&generate_scenario(seed)).map_err(|e| e.to_string())
+}
+
+fn generate_swarm(variant: &str, seed: u64) -> Result<String, String> {
+    config(variant)?;
+    serde_json::to_string(&scenario_with(seed, true)).map_err(|e| e.to_string())
 }
 
 /// Build the cluster for a scenario, with its invariant. Rejects scenarios the
@@ -285,6 +299,7 @@ pub fn app() -> AppSpec {
         description: "Lease-based lock with fencing tokens; the buggy variant accepts stale writes",
         variants: &VARIANTS,
         generate,
+        generate_swarm,
         run,
         check,
         shrink,

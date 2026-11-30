@@ -43,6 +43,8 @@ enum Command {
         target: Target,
         #[arg(long)]
         seed: u64,
+        #[command(flatten)]
+        mode: Mode,
         /// Write the trace here, as JSON lines.
         #[arg(long)]
         trace: Option<PathBuf>,
@@ -57,6 +59,8 @@ enum Command {
         /// Worker threads, 1 to 256 (default: one per CPU).
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..=MAX_JOBS))]
         jobs: Option<u16>,
+        #[command(flatten)]
+        mode: Mode,
     },
     /// Run a scenario saved as JSON.
     Replay {
@@ -74,6 +78,11 @@ enum Command {
         target: Target,
         #[command(flatten)]
         source: Source,
+        /// Generate the seed's scenario in swarm mode (see `run --help`).
+        ///
+        /// Only with --seed: a file already holds its faults.
+        #[arg(long, conflicts_with = "file")]
+        swarm: bool,
         /// Write the shrunk scenario here, as JSON.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -88,6 +97,20 @@ struct Target {
     /// Defaults to the app's first variant.
     #[arg(long)]
     variant: Option<String>,
+}
+
+/// How a seed becomes a scenario.
+#[derive(Args)]
+struct Mode {
+    /// Swarm testing: the seed also picks the fault kinds and count.
+    ///
+    /// Groce et al., 2012. Each seed turns on a non-empty subset of the random
+    /// fault kinds (crash, pause, partition, link cut, clock skew, network
+    /// storm) and picks 6, 12, 24 or 48 faults. Faults a variant always adds
+    /// stay. A seed gives a different scenario with --swarm than without, so
+    /// pass it to run, hunt and shrink alike.
+    #[arg(long)]
+    swarm: bool,
 }
 
 /// Where a scenario comes from: exactly one of a seed or a file.
@@ -202,11 +225,13 @@ fn execute(command: Command, out: &mut Out) -> Result<Exit, String> {
         Command::Run {
             target,
             seed,
+            mode,
             trace,
         } => {
             let (app, variant) = resolve(&target)?;
-            let scenario = (app.generate)(&variant, seed)?;
-            say!(out, "{} ({variant}), seed {seed}", app.name);
+            let scenario = generate(&app, &variant, seed, mode.swarm)?;
+            let swarm = if mode.swarm { ", swarm" } else { "" };
+            say!(out, "{} ({variant}), seed {seed}{swarm}", app.name);
             run_and_report(out, &app, &variant, &scenario, trace.as_deref())
         }
         Command::Replay {
@@ -223,23 +248,34 @@ fn execute(command: Command, out: &mut Out) -> Result<Exit, String> {
             target,
             seeds,
             jobs,
+            mode,
         } => {
             let (app, variant) = resolve(&target)?;
-            hunt_command(out, &app, &variant, seeds, jobs)
+            hunt_command(out, &app, &variant, seeds, jobs, mode.swarm)
         }
         Command::Shrink {
             target,
             source,
+            swarm,
             out: out_path,
         } => {
             let (app, variant) = resolve(&target)?;
             let scenario = match (source.seed, &source.file) {
-                (Some(seed), _) => (app.generate)(&variant, seed)?,
+                (Some(seed), _) => generate(&app, &variant, seed, swarm)?,
                 (None, Some(file)) => read(file)?,
                 (None, None) => return Err("give --seed or --file".into()), // clap prevents this
             };
             shrink_command(out, &app, &variant, &scenario, out_path.as_deref())
         }
+    }
+}
+
+/// The scenario for a seed, as JSON, in normal or swarm mode.
+fn generate(app: &AppSpec, variant: &str, seed: u64, swarm: bool) -> Result<String, String> {
+    if swarm {
+        (app.generate_swarm)(variant, seed)
+    } else {
+        (app.generate)(variant, seed)
     }
 }
 
@@ -299,6 +335,7 @@ fn hunt_command(
     variant: &str,
     seeds: Range<u64>,
     jobs: Option<u16>,
+    swarm: bool,
 ) -> Result<Exit, String> {
     let mut pool = rayon::ThreadPoolBuilder::new();
     if let Some(jobs) = jobs {
@@ -307,16 +344,17 @@ fn hunt_command(
     let pool = pool
         .build()
         .map_err(|e| format!("cannot start threads: {e}"))?;
+    let mode = if swarm { ", swarm" } else { "" };
     say!(
         out,
-        "hunting {} ({variant}) over seeds {}..{} with {} jobs",
+        "hunting {} ({variant}{mode}) over seeds {}..{} with {} jobs",
         app.name,
         seeds.start,
         seeds.end,
         pool.current_num_threads()
     );
     // `check` skips copying and hashing the trace: hunting only needs outcomes.
-    let check = |seed| (app.check)(variant, &(app.generate)(variant, seed)?);
+    let check = |seed| (app.check)(variant, &generate(app, variant, seed, swarm)?);
     match pool.install(|| hunt(seeds.clone(), check))? {
         None => {
             say!(out, "no failure in seeds {}..{}", seeds.start, seeds.end);
@@ -325,7 +363,12 @@ fn hunt_command(
         Some((seed, outcome)) => {
             say!(out, "lowest failing seed: {seed}");
             say!(out, "outcome: {}", describe(&outcome));
-            let args = format!("--app {} --variant {variant} --seed {seed}", app.name);
+            // The hints must rebuild the same scenario, so they keep --swarm.
+            let swarm = if swarm { " --swarm" } else { "" };
+            let args = format!(
+                "--app {} --variant {variant} --seed {seed}{swarm}",
+                app.name
+            );
             say!(out, "replay:  evocation run {args}");
             // Only a violation can be shrunk; an event limit cannot.
             if matches!(outcome, Outcome::Violation { .. }) {
@@ -550,6 +593,10 @@ mod tests {
         fn generate(_: &str, seed: u64) -> Result<String, String> {
             Ok(seed.to_string())
         }
+        /// Swarm mode moves every failure up by one seed.
+        fn generate_swarm(_: &str, seed: u64) -> Result<String, String> {
+            Ok((seed + 1).to_string())
+        }
         fn check(_: &str, scenario: &str) -> Result<Outcome, String> {
             Ok(match scenario {
                 "3" => Outcome::EventLimit,
@@ -568,16 +615,17 @@ mod tests {
             description: "",
             variants: &["v"],
             generate,
+            generate_swarm,
             run,
             check,
             shrink,
         }
     }
 
-    fn hunt_output(seeds: Range<u64>) -> (Exit, String) {
+    fn hunt_output(seeds: Range<u64>, swarm: bool) -> (Exit, String) {
         let buffer = Shared::default();
         let mut out = Out::to(Box::new(buffer.clone()));
-        let exit = hunt_command(&mut out, &fake_app(), "v", seeds, Some(2)).unwrap();
+        let exit = hunt_command(&mut out, &fake_app(), "v", seeds, Some(2), swarm).unwrap();
         out.finish().unwrap();
         let text = String::from_utf8(buffer.0.borrow().clone()).unwrap();
         (exit, text)
@@ -585,18 +633,37 @@ mod tests {
 
     #[test]
     fn hunt_hints_at_shrinking_only_for_a_violation() {
-        let (exit, text) = hunt_output(0..10);
+        let (exit, text) = hunt_output(0..10, false);
         assert_eq!(exit, Exit::Failed);
         assert!(text.contains("lowest failing seed: 3"), "{text}");
         assert!(text.contains("event limit"), "{text}");
         assert!(text.contains("replay:  evocation run"), "{text}");
         assert!(!text.contains("shrink"), "{text}");
 
-        let (exit, text) = hunt_output(4..10);
+        let (exit, text) = hunt_output(4..10, false);
         assert_eq!(exit, Exit::Failed);
         assert!(text.contains("lowest failing seed: 5"), "{text}");
         assert!(text.contains("replay:  evocation run"), "{text}");
         assert!(text.contains("shrink:  evocation shrink"), "{text}");
+        assert!(!text.contains("swarm"), "{text}");
+    }
+
+    #[test]
+    fn swarm_hunts_swarm_scenarios_and_its_hints_keep_the_flag() {
+        // In swarm mode seed 4 builds scenario "5", the violation.
+        let (exit, text) = hunt_output(4..10, true);
+        assert_eq!(exit, Exit::Failed);
+        assert!(text.contains("(v, swarm)"), "{text}");
+        assert!(text.contains("lowest failing seed: 4"), "{text}");
+        let args = "--app fake --variant v --seed 4 --swarm";
+        assert!(
+            text.contains(&format!("replay:  evocation run {args}\n")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("shrink:  evocation shrink {args} --out min.json")),
+            "{text}"
+        );
     }
 
     #[test]
