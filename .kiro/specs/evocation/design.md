@@ -44,6 +44,7 @@ No shared sequential stream. Each decision gets its own ChaCha8 generator keyed 
 | Node `ctx.rand_range` | node id, incarnation |
 | Torn-write prefix | node id, incarnation |
 | Scenario generation | its own domain |
+| Swarm scenario generation (opt-in, section 8) | its own domain |
 Removing a fault only disturbs randomness where behaviour actually changes, which
 keeps shrinking effective.
 
@@ -97,6 +98,29 @@ starts lying, `FsyncLied{node, unsaved}` for each lying `fsync`, and
 `LyingDiskEnd{node}` when the last open window on that disk ends. Like
 `Amnesia`, `with_random_faults` never generates it.
 
+**Swarm mode** (opt-in; Groce et al., "Swarm Testing", 2012). The six random
+kinds are `Crash`, `Pause`, `Partition`, `CutLink`, `ClockSkew` and `SetNet`.
+Normally every seed draws 12 faults from all six. In swarm mode
+(`Scenario::with_swarm_faults`), each seed also turns on only a random
+non-empty subset of the kinds and picks a fault count from {6, 12, 24, 48}.
+A run that is not drowned in every kind of fault at once reaches some bugs
+far more often: over seeds 0..3000, Raft KV with `skip_fsync` fails 90 seeds
+in swarm mode and 16 normally.
+- Randomness: its own domain, `Domain::Swarm`, which no other draw uses.
+  Stream `(Swarm, 0, 0)` picks the kinds (every non-empty subset is equally
+  likely; `CutLink` is left out with one node) and the count. Stream
+  `(Swarm, i, 1)` draws random fault `i`: time, node and duration as usual,
+  then a kind from the subset, then that kind's own draws, as in
+  `with_random_faults`.
+- Swarm mode replaces only the randomly generated faults. Settings, client
+  ops and the faults a variant adds on purpose (`Amnesia` faults, lying-disk
+  windows with their crashes) are the same as without it.
+- Without swarm mode nothing changes: `with_random_faults` makes the same
+  draws as before, so every scenario, outcome and trace hash is unchanged.
+- It lives in the core and the apps (`AppSpec.generate_swarm`), not in the
+  front ends, because only the app knows which of its faults are random
+  (a lying-disk window's `Crash` looks like any random crash).
+
 ## 9. History
 Invoke time is when the client sends; return time is when the response reaches the
 client. An operation without a response is pending.
@@ -132,6 +156,8 @@ pub struct AppSpec {
     pub variants: &'static [&'static str],           // first is the default
     /// Scenario generated from a seed, as JSON.
     pub generate: fn(variant: &str, seed: u64) -> Result<String, String>,
+    /// The same in swarm mode (section 8).
+    pub generate_swarm: fn(variant: &str, seed: u64) -> Result<String, String>,
     /// Run a scenario given as JSON (build nodes, add invariants, run).
     pub run: fn(variant: &str, scenario_json: &str) -> Result<RunReport, String>,
     /// Like `run`, but only the outcome: no trace clone, no hash. `hunt` uses it.
@@ -260,10 +286,10 @@ Dependencies: `clap` (derive), `rayon`, `serde_json`. The only crate with files
 and threads.
 ```
 evocation list
-evocation run    --app A [--variant V] --seed N [--trace out.jsonl]
-evocation hunt   --app A [--variant V] [--seeds 0..10000] [--jobs N]
+evocation run    --app A [--variant V] --seed N [--swarm] [--trace out.jsonl]
+evocation hunt   --app A [--variant V] [--seeds 0..10000] [--jobs N] [--swarm]
 evocation replay --app A [--variant V] --file scenario.json [--trace out.jsonl]
-evocation shrink --app A [--variant V] (--seed N | --file f.json) [--out min.json]
+evocation shrink --app A [--variant V] (--seed N [--swarm] | --file f.json) [--out min.json]
 ```
 `hunt` reports the **lowest** failing seed whatever the thread timing, and treats
 `EventLimit` as a failure to report. `run` and `replay` print outcome and trace
@@ -274,6 +300,13 @@ not fail). Bad input never panics.
 - `hunt` prints a replay hint for any failure, and a shrink hint only for a
   violation (an `EventLimit` run cannot be shrunk).
 - `shrink` prints `faults: A -> B`, `ops: C -> D` and the old and new deadline.
+- `--swarm` builds a seed's scenario in swarm mode (`AppSpec.generate_swarm`,
+  section 8). A seed means a different scenario with and without it, so
+  `hunt --swarm` puts `--swarm` in its `replay:` and `shrink:` hints, and
+  `run` and `hunt` say "swarm" in their first line. `shrink --swarm` needs
+  `--seed`: a file already holds its faults, so `--swarm` with `--file`
+  exits 2. `replay` has no `--swarm` for the same reason. Without `--swarm`
+  every output is the same as before.
 - Output never panics. A closed stdout pipe (`| head`) is not an error: printing
   stops, file writes still happen, and the exit code is the command's own. Any
   other stdout write error exits 2.

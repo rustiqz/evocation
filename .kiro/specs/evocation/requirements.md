@@ -52,7 +52,9 @@ of distributed algorithms. Deadline: Dec 4, 2026, 2:00 PM PT (Kiroween, Skeleton
 - R5.2 Shrinking is deterministic.
 
 ### Front ends (M6)
-- R6.1 CLI: `list`, `run`, `hunt` (parallel), `replay`, `shrink`.
+- R6.1 CLI: `list`, `run`, `hunt` (parallel), `replay`, `shrink`. Opt-in swarm
+  mode (`--swarm` on `run`, `hunt`, `shrink`): each seed turns on a random
+  subset of the random fault kinds and a random fault count.
 - R6.2 Web playground (WASM + plain JS) on GitHub Pages: app picker, hunt, shrink,
   step-through timeline, per-node state.
 - R6.3 Optional hunt farm on a DigitalOcean droplet publishing results; the
