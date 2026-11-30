@@ -51,7 +51,7 @@ macro_rules! gallery_file {
     };
 }
 
-const GALLERY: [GalleryFile; 6] = [
+const GALLERY: [GalleryFile; 7] = [
     gallery_file!(
         "raft-kv",
         "figure-8",
@@ -61,6 +61,11 @@ const GALLERY: [GalleryFile; 6] = [
         "lock-service",
         "buggy",
         "apps/lock-service/scenarios/stale-write.json"
+    ),
+    gallery_file!(
+        "lock-service",
+        "buggy",
+        "apps/lock-service/scenarios/slow-node.json"
     ),
     gallery_file!(
         "raft-kv",

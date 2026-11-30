@@ -33,6 +33,16 @@ pub enum Fault {
     /// `down_for` under the same identity. Ignored without a snapshot or if
     /// the node is down. Never randomly generated.
     Rollback { node: NodeId, down_for: Duration },
+    /// Fail-slow hardware (a dying disk, a bad network card): for `duration`,
+    /// every message to or from the node takes `factor` times its normal
+    /// delay. The node stays up and notices nothing else. A `factor` of 0 is
+    /// ignored, and so is a node that does not exist. Never randomly
+    /// generated.
+    SlowNode {
+        node: NodeId,
+        duration: Duration,
+        factor: u32,
+    },
     /// Freeze a node (think GC pause). Its events wait. Ignored if down or paused.
     Pause { node: NodeId, duration: Duration },
     /// Cut `group` off from all other nodes, in both directions.
@@ -228,8 +238,8 @@ impl FaultKind {
 
 impl Fault {
     /// The kind, for faults the random generators can produce; `None` for
-    /// `Amnesia`, `LyingDisk`, `DiskSnapshot` and `Rollback`, which an app
-    /// adds explicitly.
+    /// `Amnesia`, `LyingDisk`, `DiskSnapshot`, `Rollback` and `SlowNode`,
+    /// which an app adds explicitly.
     pub fn random_kind(&self) -> Option<FaultKind> {
         match self {
             Fault::Crash { .. } => Some(FaultKind::Crash),
@@ -241,7 +251,8 @@ impl Fault {
             Fault::Amnesia { .. }
             | Fault::LyingDisk { .. }
             | Fault::DiskSnapshot { .. }
-            | Fault::Rollback { .. } => None,
+            | Fault::Rollback { .. }
+            | Fault::SlowNode { .. } => None,
         }
     }
 }

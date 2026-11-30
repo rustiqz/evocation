@@ -154,6 +154,10 @@ function describeEvent(ev) {
     case "FsyncLied": return `${n} fsync LIED: ${ev.unsaved} disk ops still unsaved`;
     case "LyingDiskStart": return `${n} disk starts LYING (fsync saves nothing)`;
     case "LyingDiskEnd": return `${n} disk is honest again`;
+    case "SlowStart": return `${n} turns SLOW: its messages take ${ev.factor}x as long`;
+    case "SlowEnd": return ev.factor > 1
+      ? `${n} slow window ends; still ${ev.factor}x slow`
+      : `${n} is back to normal speed`;
     case "Note": return `${n} note: ${ev.text}`;
     case "State": return `${n} state ${compact(ev.state)}`;
     case "Violation": return `VIOLATION of ${ev.invariant}: ${ev.message}`;
