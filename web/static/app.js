@@ -182,11 +182,84 @@ function chooseApp() {
   clearResults();
 }
 
+// ----- scenario gallery -----
+
+// From list_scenarios: [{app, variant, name, title, path, comment, scenario}].
+// `scenario` is an opaque string, passed to `run` exactly as received.
+let scenarios = [];
+
+// The story on show: { item, run } where `run` is the run it belongs to.
+// Its steps only move the timeline while that run is the one shown.
+let story = null;
+
+function fillScenarios() {
+  const choose = el("option", null, "Choose a scenario...");
+  choose.value = "";
+  const options = scenarios.map((s, i) => {
+    const option = el("option", null, `${s.name} (${s.app}, ${s.variant})`);
+    option.value = String(i);
+    return option;
+  });
+  $("scenario").replaceChildren(choose, ...options);
+}
+
+function clearStory() {
+  story = null;
+  $("story-panel").hidden = true;
+  $("scenario").value = "";
+}
+
+// "2.161 s: ..." -> 2161000 (microseconds); null if the line has no time.
+function stepTime(line) {
+  const m = /^(\d+)\.(\d{3}) s: /.exec(line);
+  return m ? Number(m[1]) * 1e6 + Number(m[2]) * 1e3 : null;
+}
+
+async function doScenario() {
+  const index = $("scenario").value;
+  if (index === "") return clearStory();
+  const item = scenarios[Number(index)];
+  // Set the app and variant the scenario is for, as if picked by hand.
+  $("app").value = item.app;
+  chooseApp();
+  $("variant").value = item.variant;
+  $("scenario").value = index; // chooseApp cleared it
+
+  const cli = `evocation replay --app ${item.app} --variant ${item.variant} --file ${item.path}`;
+  const [title, expected, ...steps] = item.comment;
+  setText("story-title", title);
+  setText("story-expected", expected ?? "");
+  setText("story-cli", cli);
+  $("story").replaceChildren(...steps.map((line) => {
+    const time = stepTime(line);
+    if (time === null) return el("li", null, line);
+    const button = el("button", null, line);
+    button.type = "button";
+    button.addEventListener("click", () => showStep(button, time));
+    return el("li", null, button);
+  }));
+  $("story-panel").hidden = false;
+
+  await runSource(item, item.scenario, `scenario ${item.name}`, cli, true);
+  story = { item, run };
+}
+
+// Select the first trace entry at or after `time` and bring it into view.
+function showStep(button, time) {
+  if (!story || story.run !== run) return;
+  const at = run.entries.findIndex((e) => e.time >= time);
+  select(at === -1 ? run.entries.length - 1 : at);
+  for (const li of $("story").children) li.classList.remove("current");
+  button.parentElement.classList.add("current");
+  $("timeline").scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
 function target() {
   return { app: $("app").value, variant: $("variant").value };
 }
 
 function clearResults() {
+  clearStory();
   $("shrink-panel").hidden = true;
   $("run-panel").hidden = true;
   setText("hunt-status", "Checks seeds in order and stops at the lowest failing one.");
@@ -197,7 +270,7 @@ function clearResults() {
 
 // ----- busy state: one job at a time -----
 
-const ACTIONS = ["hunt", "run", "shrink", "replay-shrunk", "app", "variant"];
+const ACTIONS = ["hunt", "run", "shrink", "replay-shrunk", "app", "variant", "scenario"];
 
 function setBusy(busy) {
   for (const id of ACTIONS) $(id).disabled = busy;
@@ -279,8 +352,10 @@ async function doRun() {
 }
 
 // Run `source`, a seed string or a scenario string (both go to the worker as
-// is), for an explicit app and variant, and show it in the timeline.
-async function runSource({ app, variant }, source, label, cli) {
+// is), for an explicit app and variant, and show it in the timeline. Any
+// other run than a gallery scenario's takes the story off the page.
+async function runSource({ app, variant }, source, label, cli, fromGallery = false) {
+  if (!fromGallery) clearStory();
   status("seed-status", `running ${label}...`, true);
   const result = await call("run", [app, variant, source]);
   status("seed-status", "");
@@ -460,6 +535,7 @@ function renderMessages() {
 function wire() {
   $("app").addEventListener("change", chooseApp);
   $("variant").addEventListener("change", clearResults);
+  $("scenario").addEventListener("change", () => job(doScenario, "seed-status"));
   $("hunt").addEventListener("click", () => job(doHunt, "hunt-status"));
   $("run").addEventListener("click", () => job(doRun, "seed-status"));
   $("shrink").addEventListener("click", () => job(doShrink, "seed-status"));
@@ -498,7 +574,9 @@ async function main() {
   setBusy(true);
   try {
     apps = await call("list_apps", []);
+    scenarios = await call("list_scenarios", []);
     fillSelect($("app"), apps.map((a) => a.name));
+    fillScenarios();
     chooseApp();
   } catch (e) {
     showError(e);

@@ -31,6 +31,25 @@
       <p id="app-description" class="muted"></p>
     </section>
 
+    <section id="scenario-panel" class="panel">
+      <h2>Scenarios</h2>
+      <p class="muted">
+        Some failures need an order of events that random seeds almost never
+        produce (figure-8 passes every seed). These scenarios are written down:
+        hand-built, or shrunk from a failing seed. Each replays exactly, with
+        its story. Click a step to jump to that time in the timeline.
+      </p>
+      <div class="row">
+        <label>Scenario <select id="scenario"></select></label>
+      </div>
+      <div id="story-panel" hidden>
+        <h3 id="story-title"></h3>
+        <p id="story-expected"></p>
+        <ol id="story" class="story"></ol>
+        <p class="muted">CLI: <code id="story-cli"></code></p>
+      </div>
+    </section>
+
     <section id="hunt-panel" class="panel">
       <h2>Hunt</h2>
       <div class="row">
