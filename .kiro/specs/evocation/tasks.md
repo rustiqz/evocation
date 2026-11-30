@@ -244,9 +244,15 @@ Requirements R4.1 and R4.2, design sections 16 and 17.
       `--swarm`
 
 ## Submit (Dec 3) - branch `feat/release`
-- [ ] README: what, why, live URL, quickstart, architecture, determinism rules,
-      known limitations
-- [ ] `demo.sh`: hunt, shrink, replay
+- [x] README: what, why, live URL, quickstart, architecture, determinism rules,
+      known limitations; the two apps and their variants, the fault model,
+      the gallery and the real incidents behind it (sources linked; one TODO)
+- [x] `KIRO.md`: how Kiro was used (spec, steering, property tests, what
+      worked and what did not, how this was built); hooks section left for
+      the user
+- [x] `demo.sh`: hunt, shrink, replay, then the Figure 8 contrast
+- [x] GitHub About: description, homepage, topics
+- [x] Fresh-clone test: README quickstart and `demo.sh` from a new clone
 - [ ] Hunt farm on droplet (optional)
 - [ ] Video recorded; submission sent
 
