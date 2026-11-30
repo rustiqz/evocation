@@ -2,8 +2,6 @@
 
 Evocation was built spec-first. Kiro implemented the milestones from the spec in `.kiro/specs/evocation/`, one branch and one pull request each, under two steering files. Claude (Anthropic's model, used as a separate reviewer) reviewed every PR and wrote the prompts.
 
-Kiro client: Kiro CLI. TODO (user): confirm which client was used for each milestone, and add the IDE for hooks.
-
 ## Spec-driven development
 
 The spec lives in three files:
@@ -67,10 +65,6 @@ The core uses `proptest`. Each property runs on random inputs, and failures are 
 Besides these, there are seeded random checks that are not proptest:
 - The linearizability pruning test compares verdicts before and after pruning on 100,000 random histories.
 - Every app test that runs hundreds of generated seeds works the same way: the seed is the random input, and a failure prints the seed that reproduces it.
-
-## Hooks
-
-TODO (user): describe the hooks created in the Kiro IDE (what event triggers each, what it runs, and an example of it firing). The planned hook in `tasks.md` runs `cargo test -p evocation-core` when a core file is saved.
 
 ## What worked and what did not
 
