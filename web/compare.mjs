@@ -3,8 +3,8 @@
 // For every variant of each app below and seeds 0..200 (200 excluded) plus
 // 453, the wasm build and `evocation run` must report the same outcome and
 // trace hash. For the listed shrink seeds (lock-service buggy 11 and 453,
-// raft-kv stale-reads 53, amnesia 17 and lying-fsync 0), the shrunk scenarios
-// must be identical.
+// raft-kv stale-reads 53, amnesia 17, lying-fsync 0 and rollback 19), the
+// shrunk scenarios must be identical.
 // Exits 1 on any mismatch, 2 if something cannot run at all.
 //
 // Usage: node web/compare.mjs [path/to/pkg] [path/to/evocation]
@@ -25,11 +25,12 @@ const APPS = [
   { app: "lock-service", variants: ["buggy", "fenced"], shrinks: [{ variant: "buggy", seeds: ["11", "453"] }] },
   {
     app: "raft-kv",
-    variants: ["correct", "stale-reads", "amnesia", "lying-fsync", "figure-8"],
+    variants: ["correct", "stale-reads", "amnesia", "lying-fsync", "figure-8", "rollback"],
     shrinks: [
       { variant: "stale-reads", seeds: ["53"] },
       { variant: "amnesia", seeds: ["17"] },
       { variant: "lying-fsync", seeds: ["0"] },
+      { variant: "rollback", seeds: ["19"] },
     ],
   },
 ];
