@@ -140,6 +140,8 @@ function describeEvent(ev) {
     case "Crash": return `${n} CRASHES`;
     case "CrashLost": return `${n} loses ${ev.lost} unsynced disk ops (kept ${ev.kept})`;
     case "DiskWiped": return `${n} DISK WIPED`;
+    case "DiskSnapshot": return `${n} disk snapshot taken`;
+    case "DiskRolledBack": return `${n} DISK ROLLED BACK to its snapshot`;
     case "Restart": return `${n} restarts`;
     case "Pause": return `${n} is PAUSED`;
     case "Resume": return `${n} resumes`;
