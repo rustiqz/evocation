@@ -353,6 +353,10 @@ exports over them. Every export returns one JSON string, `{"ok": ...}` or
 `{"error": "..."}`. Errors are returned, never thrown, and bad input never
 panics.
 - `list_apps()`: name, description and variants of each app.
+- `list_scenarios()`: the scenario gallery, in manifest order. For each file:
+  `app`, `variant`, `name` (file name without `.json`), `title` (the first
+  comment line), `path` (from the repository root), `comment` (all its lines)
+  and `scenario` (the file's text, an opaque string for `run`).
 - `hunt(app, variant, start, count)`: checks seeds `start..start+count` in
   order and reports the **lowest** failing seed (violation or `EventLimit`) with
   its outcome and scenario, as the CLI does, or `null`. A seed that errors ends
@@ -383,6 +387,45 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
   violation highlighted; trace hash shown (to compare with the CLI).
 - After Shrink, the faults before and after are shown, and the shrunk scenario
   can be replayed in the timeline.
+- **Scenarios gallery.** Random seeds never find some failures (`figure-8`
+  passes every seed), so the page also offers scenario files. Choosing one sets
+  the app and variant, runs the file through the normal `run` path and shows it
+  in the timeline. A story panel shows its comment lines: the title, the
+  expected outcome, then one button per step. A step starts with its time,
+  floored to the millisecond ("2.161 s: ..."). Clicking it selects the first
+  trace entry at or after that time. The panel shows the matching
+  `evocation replay --app A --variant V --file <path>` line. Any other run
+  (a seed, a hunt, a shrunk replay) or a change of app or variant takes the
+  story off the page.
+- **Gallery files**: `apps/raft-kv/scenarios/figure-8.json` (hand-built) and
+  the shrunk scenario of each pinned shrink seed of a shipped failing variant:
+  `apps/lock-service/scenarios/stale-write.json` (buggy 453) and
+  `apps/raft-kv/scenarios/` `stale-reads.json` (53), `amnesia.json` (17),
+  `lying-fsync.json` (0) and `rollback.json` (19). `stale-appended.json` and
+  `commit-unvouched.json` stay out: their bug flags exist only in tests.
+- **Pass rule**: each gallery file fails its own variant, and the app's
+  correct servers show that the failure belongs to that variant:
+  - `figure-8.json` and `stale-reads.json` pass on `correct`, and
+    `stale-write.json` passes on `fenced` (the lock service's correct
+    version; its default variant is `buggy`).
+  - `amnesia.json`, `lying-fsync.json` and `rollback.json` belong to variants
+    that run the correct servers in a broken environment, so `correct` cannot
+    pass them. Instead `correct` gives the same outcome as the variant, and
+    passes once the file's own environment faults (Amnesia, LyingDisk or
+    Rollback) are removed.
+- **Manifest**: one list in `web/src/lib.rs` names each file's app, variant
+  and path. The deploy publishes only `web/static`, so the files are compiled
+  into the wasm with `include_str!` rather than fetched.
+- **File format**: a scenario plus a `comment` array (ignored by the
+  simulator). Line 1 is the title. Line 2 is the expected outcome:
+  "Expected: V fails I at T s; G passes.", where G is the app's correct
+  version (`correct`, or `fenced` for the lock service). For a variant that
+  runs the correct servers in a broken environment (`amnesia`, `lying-fsync`,
+  `rollback`) G fails the same way, so line 2 instead says that with its K
+  faults removed the file passes. Every later line is a step beginning with
+  its time, in order, none after the violation, and the last one reaches it.
+  Each story is checked against the trace of exactly that file, event by
+  event.
 - All text from the wrapper is rendered with `textContent`, never `innerHTML`.
 - Asset paths are relative, so the site works under `/evocation/` on Pages.
 - The playground never depends on a server.
@@ -393,7 +436,15 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
   difference in outcome or trace hash, and on any difference in the shrunk
   scenarios for lock-service `buggy` seeds 11 and 453, raft-kv `stale-reads`
   seed 53, raft-kv `amnesia` seed 17, raft-kv `lying-fsync` seed 0 and
-  raft-kv `rollback` seed 19.
+  raft-kv `rollback` seed 19. It replays every gallery file in the wasm build
+  and with `evocation replay --file`, and fails on any difference in outcome
+  or trace hash. A gallery file shrunk from one of those seeds must equal the
+  shrunk scenario, apart from its `comment`.
+- A native test reads the gallery through the manifest. It checks that each
+  file fails its variant on the invariant and at the time line 2 states, and
+  that its steps are well formed. It also checks that the correct servers pass
+  the file, or for the three environment variants that they pass once the K
+  faults are removed.
 - `check.sh` also builds `evocation-web` for `wasm32-unknown-unknown`.
 - GitHub Actions: on pull requests run `check.sh`, build the wasm and run
   `compare.mjs`; on push to `main` do the same and deploy `web/static/` to
