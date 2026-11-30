@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Determinism guard",
+      "trigger": "PostFileSave",
+      "description": "Review a saved core/apps Rust file against the determinism rules",
+      "matcher": "(core|apps)/.*\\.rs$",
+      "action": {
+        "type": "agent",
+        "prompt": "Review the change in the saved file against .kiro/steering/determinism.md. Look for a wall clock (Instant, SystemTime), ambient randomness, threads, async or real I/O, HashMap/HashSet, global or static mut state, and floating point in simulation decisions. Report each violation with its line, or say it is clean."
+      }
+    }
+  ]
+}

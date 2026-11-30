@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Spec consistency",
+      "trigger": "PostFileSave",
+      "description": "Check tasks.md, design.md and requirements.md agree when a spec file is saved",
+      "matcher": "\\.kiro/specs/evocation/.*\\.md$",
+      "action": {
+        "type": "agent",
+        "prompt": "Check that tasks.md, design.md and requirements.md in .kiro/specs/evocation agree: every requirement id cited in tasks and design exists in requirements.md, every ticked task's design section exists, and every variant named in the specs exists in the code. List the mismatches."
+      }
+    }
+  ]
+}

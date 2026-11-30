@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Core tests on save",
+      "trigger": "PostFileSave",
+      "description": "Run evocation-core tests when a Rust file under core/src is saved",
+      "matcher": "core/src/.*\\.rs$",
+      "action": {
+        "type": "agent",
+        "prompt": "Run `cargo test -p evocation-core` from the workspace root. If anything fails, show the failing test names and the first error. If everything passes, say so in one line."
+      }
+    }
+  ]
+}
