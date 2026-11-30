@@ -1,0 +1,30 @@
+{
+  "comment": [
+    "A leader's clock jumps back half a second, so it trusts an expired lease and answers a read with a stale value (Raft KV, built by hand).",
+    "Expected: lease-reads fails linearizability at 2.000 s; correct passes.",
+    "0.000 s: Every message in this file takes exactly 10 ms, and no clock is off until 1.000 s. A lease lasts 148.514 ms on the leader's clock from the start of a heartbeat round that a majority answered: the 150 ms minimum election timeout divided by 1.01 (the assumed 1% maximum drift).",
+    "0.191 s: n0 wins term 1. Its no-op is committed at 0.211 s, so from then on it may answer reads from its lease.",
+    "0.500 s: A client sends put x = old to n0. It is committed at 0.530 s and the client hears Ok at 0.540 s.",
+    "0.941 s: n0 starts heartbeat round 16. All four followers answer by 0.961 s, so n0's lease runs until 1.089 s on its clock (0.941 + 0.148514). The followers heard from n0 at 0.951 s, so they refuse votes until 1.101 s on their clocks.",
+    "1.000 s: n0's clock jumps back by 0.5 s: from now on it reads half a second less than true time. This is the wrong clock; the lease assumes no clock is off by more than 1%. At the same moment a partition cuts n0 off from the other four servers until 2.000 s, so round 17 (sent at 0.991 s) and every later round are lost.",
+    "1.189 s: n1's election timer fires and it starts term 2. It wins at 1.209 s with votes from n2, n3 and n4, whose refusal windows ended at 1.101 s. n0 hears nothing of it.",
+    "1.240 s: A client sends put x = new to n1. n1 commits it at 1.270 s and the client hears Ok at 1.280 s.",
+    "1.300 s: A client sends get x to n0. When it arrives at 1.310 s, n0's clock reads 0.810 s, before its lease end of 1.089 s, so the lease still looks valid and n0 answers at once from its own map: old. The client receives old at 1.320 s. With a right clock, n0's lease would have ended at 1.089 s, before n1 was even a candidate.",
+    "2.000 s: The run ends and the client history is checked. The get started after put x = new had finished, yet returned old: linearizability fails. A correct leader sends the get through the log, which n0 cannot commit alone, so correct passes. Without the clock jump, lease-reads passes too."
+  ],
+  "seed": 0,
+  "nodes": 5,
+  "deadline": 2000000,
+  "max_events": 100000,
+  "net": {"delay_min": 10000, "delay_max": 10000, "drop_ppm": 0, "dup_ppm": 0},
+  "torn_writes": false,
+  "faults": [
+    {"at": 1000000, "fault": {"ClockSkew": {"node": 0, "jump_us": -500000, "rate_ppm": 1000000}}},
+    {"at": 1000000, "fault": {"Partition": {"group": [0], "duration": 1000000}}}
+  ],
+  "ops": [
+    {"at": 500000, "client": 0, "node": 0, "request": {"Put": {"key": "x", "value": "old"}}},
+    {"at": 1240000, "client": 1, "node": 1, "request": {"Put": {"key": "x", "value": "new"}}},
+    {"at": 1300000, "client": 2, "node": 0, "request": {"Get": {"key": "x"}}}
+  ]
+}
