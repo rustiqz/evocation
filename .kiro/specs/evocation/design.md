@@ -376,6 +376,7 @@ evocation hunt   --app A [--variant V] [--seeds 0..10000] [--jobs N] [--swarm]
 evocation replay --app A [--variant V] --file scenario.json [--trace out.jsonl]
 evocation shrink --app A [--variant V] (--seed N [--swarm] | --file f.json) [--out min.json]
 evocation tui    --app A [--variant V] (--seed N [--swarm] | --file f.json)
+evocation mcp
 ```
 `hunt` reports the **lowest** failing seed whatever the thread timing, and treats
 `EventLimit` as a failure to report. `run` and `replay` print outcome and trace
@@ -955,3 +956,68 @@ Designed when their milestone starts. Constraints already fixed: new events
 and scenario fields are opt-in so old hashes stay the same; search is
 seeded; the async executor and the process adapter step in the simulator's
 event order; process nodes run only natively.
+
+## 33. MCP server (M21)
+`evocation mcp` in `cli/src/mcp.rs`. It calls the same functions as the other
+subcommands, so results match the CLI.
+- **Transport**: stdio, newline-delimited JSON-RPC 2.0, handled by hand with
+  `serde_json` (no MCP SDK, no async runtime). One request at a time, answered
+  in order. Logs go to stderr only. EOF on stdin ends the process with exit 0.
+- **Lifecycle**: `initialize` (answers with `serverInfo` `evocation` and the
+  crate version, and `capabilities: {"tools": {}}`), the `initialized`
+  notification, `ping`, `tools/list`, `tools/call`. Protocol versions
+  `2025-06-18`, `2025-03-26` and `2024-11-05`: echo the client's version if it
+  is one of them, otherwise answer `2025-06-18`. Unknown methods get JSON-RPC
+  error -32601, unparsable lines -32700, bad params -32602. Notifications
+  (no `id`) are never answered. `initialize` also returns `instructions`, a
+  short hint on how to use the tools, and `tools/list` marks every tool with
+  the annotations `readOnlyHint: true` and `openWorldHint: false`.
+- **Results**: a tool's result is `content: [{"type": "text", "text": <JSON>}]`
+  plus the same object as `structuredContent`. A tool that fails (unknown app,
+  bad scenario, shrinking a passing scenario, limits exceeded) returns
+  `isError: true` with the message, the same text the CLI prints. Every
+  outcome also carries `text`, the exact line the CLI prints for it.
+- **Common arguments**: `app` (required), `variant` (default: the first).
+  Tools that take a scenario take exactly one source: `seed` (with optional
+  `swarm`), `scenario` (a JSON object or string), or `file` (a path).
+  `swarm` with `scenario` or `file` is an error, as in the CLI. `seed` is a
+  JSON number or a decimal string (a string keeps seeds above 2^53 exact). An
+  argument a tool does not take is refused with an error naming it (a typo is
+  never ignored); a tool with no arguments says so ("list_apps takes no
+  arguments"). In the returned `commands`, a scenario given inline appears as
+  `--file scenario.json`.
+- **Tools** (all read-only):
+  - `list_apps`: name, description and variants of each app.
+  - `run` (any source; `replay` is the same tool restricted to `scenario` or
+    `file`): `outcome` (`completed`, `event_limit` or `violation` with
+    `invariant`, `event_index`, `time_us`, `message`), `entries`,
+    `trace_hash` (16 hex digits, as the CLI prints), and `commands`: the
+    `evocation run`/`replay`, `shrink` (violations only) and `tui` lines.
+  - `hunt`: `seeds` as `"START..END"`, at most 100,000 seeds per call (default
+    `0..1000`), `swarm`, `jobs` (1 to 256). Returns `searched`, the lowest
+    failing seed or null, its outcome, and `commands` as `hunt` prints them.
+    `jobs` in the result is the thread count used: with no `jobs` argument it
+    is one per CPU, so it depends on the machine (the seed found does not).
+  - `shrink`: `seed` (with `swarm`), `scenario` or `file`. Returns the input
+    and shrunk outcomes, `faults` and `ops` before and after, the old and new
+    deadline, and the shrunk `scenario` as a JSON object, ready to pass back
+    to `run` or `trace_window`.
+  - `trace_window`: a scenario source, plus `around` (an entry index, or
+    `"violation"`, the default; on a run without a violation it means the last
+    entry) and `radius` (default 20, at most 100). Returns `total_entries`,
+    `from`, `to`, the entries in the trace's JSON lines format with their
+    index, and `states`: one `{node, status, state}` per node at `to`, with
+    `status` `up`, `crashed` or `paused` and `state` its last `State` value
+    (null while crashed, section 14).
+- **Kiro**: `.kiro/settings/mcp.json` registers
+  `cargo run --release -q -p evocation-cli -- mcp`, with every tool in
+  `autoApprove` (none of them writes anything).
+- **Tests** (`cli/tests/mcp.rs`, spawning the binary): initialize handshake;
+  `tools/list` names all six tools with input schemas; `run` on lock-service
+  buggy seed 11 gives the same hash and violation as `evocation run`; `hunt`
+  on `0..200` gives the same lowest seed as `evocation hunt`; `shrink` output
+  passed to `run` still violates the same invariant; `trace_window` around the
+  violation ends at the violation entry and respects `radius`; bad JSON,
+  unknown method, unknown tool, unknown app and an oversized seed range each
+  give the right error, and the server keeps answering afterwards; the same
+  call twice gives identical results.

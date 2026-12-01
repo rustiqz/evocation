@@ -4,7 +4,8 @@ Evocation is a lean Rust framework for deterministic simulation testing (DST)
 of distributed algorithms.
 
 Deadline: Dec 4, 2026, 2:00 PM PT (Kiroween, Skeleton Crew). M7-M9 target the
-deadline (feature freeze Dec 3, 12:00 PT). M10 onward is the roadmap for making
+deadline (feature freeze Dec 3, 12:00 PT), and so does M21 (MCP server), which
+is dropped ahead of M9 if time runs short. M10 onward is the roadmap for making
 Evocation usable by other people; it is not part of the hackathon submission.
 
 ## Goals
@@ -20,6 +21,8 @@ Evocation usable by other people; it is not part of the hackathon submission.
   first bug within an hour, without forking this repository.
 - G7. The same node code that is simulated also runs on a real network, with
   real clocks, disks and OS-level faults.
+- G8. An AI agent can hunt, shrink, replay and read failures through MCP, with
+  the same results as the CLI.
 
 ## Functional requirements
 
@@ -126,6 +129,26 @@ Evocation usable by other people; it is not part of the hackathon submission.
   lease produces a real stale write; fenced does not. Raft-kv correct and
   figure-8 run under real chaos for a set time and report their verdicts.
 
+### MCP server (M21)
+- R21.1 `evocation mcp` runs a Model Context Protocol server over stdio
+  (JSON-RPC 2.0, one message per line) so AI agents (Kiro, Claude, others) can
+  drive Evocation. No network listener.
+- R21.2 Tools `list_apps`, `run`, `hunt`, `replay`, `shrink` and
+  `trace_window` mirror the CLI: the same outcome, trace hash, lowest failing
+  seed and shrink counts the CLI prints, as JSON, plus the CLI commands that
+  reproduce the result.
+- R21.3 `trace_window` returns a bounded slice of a run's trace around an
+  entry index or around the violation, with each node's last described state
+  at the end of the slice, so an agent reads tens of entries instead of
+  thousands. The server keeps no state: a trace is recomputed from its
+  scenario (G2).
+- R21.4 Same arguments and same build give the same result. Bad arguments give
+  a tool error, never a panic or an exit. Stdout carries only protocol
+  messages. The server reads scenario files it is pointed at and writes none.
+- R21.5 Kiro uses it: `.kiro/settings/mcp.json` registers the server, and
+  KIRO.md shows a session in which Kiro hunts, shrinks and explains a bug
+  through it.
+
 ### Library use and testing (M10)
 - R10.1 The CLI is also a library: a user's own binary passes its own `AppSpec`
   list and gets every subcommand. This repository's binary passes the two demo
@@ -207,7 +230,7 @@ Evocation usable by other people; it is not part of the hackathon submission.
 - N1. Determinism: no wall clock, no threads in a simulation, no real I/O, no
   HashMap/HashSet in node or simulator logic, no global state, no async runtime
   other than Evocation's own executor (R17). The real runtime (M9), the farm,
-  the CLI, the test helper's regression file and the process adapter's process
+  the CLI (including its MCP server), the test helper's regression file and the process adapter's process
   handling are outside the simulation and exempt.
 - N2. Apps depend only on `evocation-core`, `serde` and `serde_json`.
 - N3. `core` and apps compile for `wasm32-unknown-unknown`.
