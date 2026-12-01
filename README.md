@@ -85,7 +85,7 @@ Keys:
 - **Home/End:** first or last event.
 - **v:** the violation.
 - **t:** type a time in ms, then Enter, to jump there.
-- **q:** quit.
+- **q, Esc or Ctrl-C:** quit.
 
 ## The two apps
 

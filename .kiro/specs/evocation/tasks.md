@@ -257,6 +257,28 @@ Requirement R6.5, design sections 15 and 20.
       the violation, t to a time, "passed" for raft-kv correct seed 1
 - [x] README section "Terminal viewer"
 
+## M7: Playground v2 (Dec 1-2)
+Requirements R7.x, design section 21. Four branches.
+- [ ] `feat/m7-cluster-view`: cluster view, playback, timeline markers (R7.1, R7.2)
+- [ ] `feat/m7-linked`: linked panes, guided tour, shareable links (R7.3, R7.5, R7.6)
+- [ ] `feat/m7-fault-editing`: fault editing and swarm in the playground (R7.8, R7.9)
+- [ ] `feat/m7-side-by-side`: side by side and polish (R7.4, R7.7)
+
+## M8: Hunt farm (Dec 1-2) - branch `feat/m8-farm`
+Requirements R8.x, design section 22.
+- [ ] CI builds the Linux binary as an artifact
+- [ ] `ops/farm.sh`, systemd unit and timer, cursor files, pause file
+- [ ] `farm.json` published to the data repository; bundled snapshot
+- [ ] Playground panel: totals, age, recent finds, click to replay
+
+## M9: Real runtime (Dec 2-3)
+Requirements R9.x, design section 23.
+- [ ] `feat/m9-real-lock`: core `host` module, `real/` crate, transport, disk,
+      nemesis, run records; lock-service buggy shows a real stale write,
+      fenced does not (R9.1-R9.6)
+- [ ] `feat/m9-real-raft`: raft-kv on the real cluster, run records published
+      and shown in the playground
+
 ## Submit (Dec 3) - branch `feat/release`
 - [x] README: what, why, live URL, quickstart, architecture, determinism rules,
       known limitations; the two apps and their variants, the fault model,
@@ -278,3 +300,22 @@ Requirement R6.5, design sections 15 and 20.
 - [x] `.kiro/hooks/`: run `cargo test -p evocation-core` on save of core files;
       also a determinism guard, a spec consistency check, a story checker for
       scenario files, and a pre-PR check that blocks `gh pr create` on failure
+
+## Roadmap (after the hackathon)
+Not part of the submission. Order of priority.
+- [ ] M10 Library use and testing: CLI as a library, `evocation-test`,
+      regression seeds (R10.x, section 24)
+- [ ] M11 Viewer for any trace: trace header, file loading in web and TUI
+      (R11.x, section 25)
+- [ ] M12 Publishing and onboarding: crates.io, template, tutorial, limits
+      page (R12.x, section 26)
+- [ ] M13 Fault points and coverage: `buggify`, `sometimes` (R13.x, section 27)
+- [ ] M18 Nodes in any language: process adapter, TypeScript and Python
+      examples (R18.x)
+- [ ] M14 Checkers: more models, liveness (R14.x)
+- [ ] M15 Smarter search (R15.x)
+- [ ] M16 CI: GitHub Action, generalised farm (R16.x)
+- [ ] M17 Async handlers (R17.x)
+- [ ] M19 Fault model: partial partitions, disk latency and errors, clock
+      drift (R19.x)
+- [ ] M20 Trust: guarantees, golden hashes, fuzzing (R20.x)

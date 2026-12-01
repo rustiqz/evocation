@@ -809,9 +809,8 @@ ends and its failure is reported as invariant `linearizability`.
   (first on seed 10). `stale_reads` fails only the check (section 17). No
   other deliberate bug fails it on seeds 0..500.
 
-## 19. Hunt farm (optional, R6.3)
-A script run on the droplet that executes `evocation hunt` over large seed ranges
-and writes a static summary. Nothing else depends on it.
+## 19. Hunt farm
+Superseded by section 22.
 
 ## 20. Terminal viewer (R6.5)
 `evocation tui` steps through one run's trace in the terminal (`cli/src/tui.rs`,
@@ -850,3 +849,92 @@ so N1-N3 still hold.
   times, past the end and with bad input, "passed" for raft-kv correct seed 1,
   the stepping keys, the node table following seed 453's pause, and the time
   parser.
+
+## 21. Playground v2 (M7)
+Plain JS, no framework, no server, as section 16.
+- **Cluster view**: SVG. Nodes on a circle, role and term from `describe()`;
+  crashed and paused from fault events. A message is drawn from its send event
+  to its deliver or drop event. Partitions and cut links come from fault
+  events up to the cursor.
+- **Playback**: a time cursor over the trace. Speeds are virtual time per real
+  second. Timeline markers come from fault and violation events.
+- **Selection**: one selected event; panes highlight what it names (nodes,
+  message, request).
+- **Side by side**: two `run` calls on one scenario; the first entry index
+  where the traces differ is marked on both.
+- **Guided tour**: comment steps that start with a time ("0.191 s: ...", the
+  format the gallery test enforces) become tour stops.
+- **URL**: `#app=A&variant=V&seed=N|file=NAME&swarm=1&t=MICROS`. Opening a URL
+  runs it and moves the cursor.
+- **Fault editing**: edits the scenario JSON's fault list in a form, then
+  `run`s again; the divergence mark as in side by side.
+- **Swarm**: `hunt` and `run` take a swarm flag; `compare.mjs` compares swarm
+  outputs too.
+
+## 22. Hunt farm (M8)
+- The droplet downloads the Linux binary built by CI (no compiling on it).
+- A systemd timer runs `ops/farm.sh` under `nice -n 19`: for each app and
+  variant it hunts the next seed range in swarm mode, from a cursor file.
+- `farm.json`: `updated_at`; per app and variant: `seeds_searched`,
+  `failures`, failures by invariant, and the last 20 finds
+  (`seed`, `swarm: true`, `invariant`, `at`).
+- Published to a separate data repository with a deploy key scoped to it. The
+  playground fetches it with a timeout and falls back to a bundled
+  `web/static/farm-snapshot.json`.
+- A pause file stops the farm during real-cluster runs (R8.4).
+- Security: SSH key login only, no other inbound ports, unattended upgrades.
+
+## 23. Real runtime (M9)
+To be refined at the start of M9; fixed points:
+- New crate `real/` (`evocation-real`), native only. It may use threads,
+  sockets, files and the wall clock.
+- Core gains a small public `host` module: create a `Ctx` for a node, call a
+  handler, take the actions out. The simulator keeps its own path; trace
+  hashes on seeds 0..200 plus 453, with and without swarm, are unchanged.
+- One process per node: an event loop over incoming messages, client requests
+  and a timer heap. `now` is the monotonic clock since process start.
+- Transport: TCP, length-prefixed JSON frames, one connection per peer,
+  reconnect with backoff. Messages already derive `Deserialize`.
+- Disk: the durable part of `Disk` is serialisable; on fsync it is written to
+  a temp file, fsynced and renamed. Restart reads it back.
+- Apps expose what the runtime needs (node factory, request and response
+  types, history checker) without new dependencies (N2 holds).
+- Nemesis: a shell script (pause, crash/restart, iptables, tc netem) driven by
+  a schedule; every applied fault is timestamped into the run record.
+
+## 24. Library use and testing (M10)
+- `cli` becomes a library plus a thin binary: `pub fn main_with(apps:
+  Vec<AppSpec>) -> ExitCode`.
+- A new crate `evocation-test` (it writes files, so not in core):
+  `check_seeds(app, variant, seeds)`. Regression seeds live in
+  `evocation-regressions/<app>-<variant>.txt`. `EVOCATION_SEEDS=START..END`
+  overrides the range.
+- A facade crate `evocation` re-exports core, the test helper and the CLI
+  library.
+
+## 25. Viewer for any trace (M11)
+- Header line: `{"format": 1, "app": ..., "variant": ..., "seed": ...}`; the
+  hash covers entries only, so existing hashes are unchanged.
+- Generic node table: one column per `describe()` key. Cluster view falls back
+  to a plain circle when no `role` key exists.
+- TUI: `evocation tui --trace FILE`.
+
+## 26. Publishing and onboarding (M12)
+- Crates: `evocation`, `evocation-core`, `evocation-test`, `evocation-cli`,
+  `evocation-real`. Version 0.x; breaking changes listed in CHANGELOG.md.
+- Template repository for `cargo generate`. Tutorial in the repository and on
+  the site.
+
+## 27. Fault points and coverage (M13)
+- Scenario field `buggify: {"on": bool, "p_ppm": u32}`: a probability in
+  integer parts per million, as the determinism rules require. Absent means
+  off, so existing scenarios and hashes are unchanged. Draws come from a new rng
+  domain. A true draw is traced as `Buggify {node, name}`.
+- `sometimes` names are collected in the run report; `hunt` prints the names
+  never seen.
+
+## 28-32. Checkers, smarter search, CI, async handlers, process nodes, fault model, trust (M14-M20)
+Designed when their milestone starts. Constraints already fixed: new events
+and scenario fields are opt-in so old hashes stay the same; search is
+seeded; the async executor and the process adapter step in the simulator's
+event order; process nodes run only natively.
