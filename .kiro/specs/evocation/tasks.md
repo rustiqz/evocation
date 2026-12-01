@@ -261,15 +261,21 @@ Requirement R6.5, design sections 15 and 20.
 Requirements R7.x, design section 21. Four branches.
 - [x] `feat/m7-cluster-view`: cluster view, playback, timeline markers (R7.1, R7.2)
 - [ ] `feat/m7-linked`: linked panes, guided tour, shareable links (R7.3, R7.5, R7.6)
-- [ ] `feat/m7-fault-editing`: fault editing and swarm in the playground (R7.8, R7.9)
+- [ ] `feat/m7-fault-editing`: fault editing in the playground (R7.8); swarm (R7.9)
+      comes with `feat/m8-panel`
 - [ ] `feat/m7-side-by-side`: side by side and polish (R7.4, R7.7)
 
-## M8: Hunt farm (Dec 1-2) - branch `feat/m8-farm`
-Requirements R8.x, design section 22.
-- [ ] CI builds the Linux binary as an artifact
-- [ ] `ops/farm.sh`, systemd unit and timer, cursor files, pause file
-- [ ] `farm.json` published to the data repository; bundled snapshot
-- [ ] Playground panel: totals, age, recent finds, click to replay
+## M8: Hunt farm (Dec 1-2)
+Requirements R8.x, design section 22. Droplet `evocation-sfo2-01` ($4), data
+repository `rustiqz/evocation-data` (public, empty). Two branches.
+- [ ] `feat/m8-farm`: `hunt --all --json`; CI publishes the binary to
+      `farm-latest`; `ops/install.sh`, `ops/farm.sh`, systemd unit and timer;
+      local farm smoke test in `check.sh` (R8.1, R8.2, R8.4)
+- [ ] Deploy (user): install on the droplet, add the deploy key to the data
+      repository, start the timer; first `farm.json` published
+- [ ] `feat/m8-panel`: swarm in the playground's `hunt` and `run` (R7.9);
+      farm panel with age, totals, recent finds, click to replay; bundled
+      `farm-snapshot.json` (R8.3)
 
 ## M21: MCP server (Dec 1-2) - branch `feat/m21-mcp`
 Requirements R21.x, design section 33. Built before M9; dropped ahead of M9 if time runs short.
