@@ -65,6 +65,13 @@ enum Command {
         jobs: Option<u16>,
         #[command(flatten)]
         mode: Mode,
+        /// Check every seed and list every failing one, in seed order,
+        /// instead of stopping at the lowest.
+        #[arg(long)]
+        all: bool,
+        /// With --all: one JSON line per failure, then a summary line.
+        #[arg(long, requires = "all")]
+        json: bool,
     },
     /// Run a scenario saved as JSON.
     Replay {
@@ -276,9 +283,15 @@ fn execute(command: Command, out: &mut Out) -> Result<Exit, String> {
             seeds,
             jobs,
             mode,
+            all,
+            json,
         } => {
             let (app, variant) = resolve(&target)?;
-            hunt_command(out, &app, &variant, seeds, jobs, mode.swarm)
+            if all {
+                hunt_all_command(out, &app, &variant, seeds, jobs, mode.swarm, json)
+            } else {
+                hunt_command(out, &app, &variant, seeds, jobs, mode.swarm)
+            }
         }
         Command::Shrink {
             target,
@@ -419,6 +432,69 @@ fn hunt_command(
     }
 }
 
+/// `hunt --all`: every failing seed in the range, in seed order. With `json`,
+/// one line per failure, `{"seed", "outcome": {"kind", "invariant"?}}`, then
+/// `{"searched": "START..END", "failures": N}` (the hunt farm reads these).
+fn hunt_all_command(
+    out: &mut Out,
+    app: &AppSpec,
+    variant: &str,
+    seeds: Range<u64>,
+    jobs: Option<u16>,
+    swarm: bool,
+    json: bool,
+) -> Result<Exit, String> {
+    let pool = thread_pool(jobs)?;
+    let searched = format!("{}..{}", seeds.start, seeds.end);
+    if !json {
+        let mode = if swarm { ", swarm" } else { "" };
+        say!(
+            out,
+            "hunting {} ({variant}{mode}) over seeds {searched} with {} jobs, every failure",
+            app.name,
+            pool.current_num_threads()
+        );
+    }
+    let check = |seed| (app.check)(variant, &generate(app, variant, seed, swarm)?);
+    let failures = pool.install(|| hunt_all(seeds, check))?;
+    for (seed, outcome) in &failures {
+        if json {
+            let outcome = match outcome {
+                Outcome::Violation { invariant, .. } => {
+                    serde_json::json!({ "kind": "violation", "invariant": invariant })
+                }
+                Outcome::EventLimit => serde_json::json!({ "kind": "event_limit" }),
+                Outcome::Completed => unreachable!("hunt_all returns failures only"),
+            };
+            say!(
+                out,
+                "{}",
+                serde_json::json!({ "seed": seed, "outcome": outcome })
+            );
+        } else {
+            say!(out, "seed {seed}: {}", describe(outcome));
+        }
+    }
+    let count = failures.len();
+    if json {
+        say!(
+            out,
+            "{}",
+            serde_json::json!({ "searched": searched, "failures": count })
+        );
+    } else if count == 0 {
+        say!(out, "no failure in seeds {searched}");
+    } else {
+        let s = if count == 1 { "" } else { "s" };
+        say!(out, "{count} failing seed{s} in seeds {searched}");
+    }
+    Ok(if count == 0 {
+        Exit::Clean
+    } else {
+        Exit::Failed
+    })
+}
+
 /// A thread pool for `hunt`: `jobs` threads, or one per CPU.
 fn thread_pool(jobs: Option<u16>) -> Result<rayon::ThreadPool, String> {
     let mut pool = rayon::ThreadPoolBuilder::new();
@@ -485,6 +561,25 @@ fn hunt(
             Err(e) => Some(Err(format!("seed {seed}: {e}"))),
         });
     first.transpose()
+}
+
+/// Check every seed in parallel and return every failure (violation or event
+/// limit) in seed order, or the error of the lowest seed that errors. Rayon
+/// collects in the iterator's order, so the list does not depend on thread
+/// timing.
+fn hunt_all(
+    seeds: Range<u64>,
+    check: impl Fn(u64) -> Result<Outcome, String> + Sync,
+) -> Result<Vec<(u64, Outcome)>, String> {
+    let results: Vec<Result<(u64, Outcome), String>> = seeds
+        .into_par_iter()
+        .filter_map(|seed| match check(seed) {
+            Ok(Outcome::Completed) => None,
+            Ok(outcome) => Some(Ok((seed, outcome))),
+            Err(e) => Some(Err(format!("seed {seed}: {e}"))),
+        })
+        .collect();
+    results.into_iter().collect()
 }
 
 fn shrink_command(
@@ -688,6 +783,41 @@ mod tests {
             let found = pool.install(|| hunt(0..10_000, slow)).unwrap();
             assert_eq!(found.map(|f| f.0), Some(300), "{jobs} jobs");
         }
+    }
+
+    #[test]
+    fn hunt_all_lists_every_failure_in_seed_order_whatever_the_thread_count() {
+        // Every third seed from 300 fails, and the first one is slow.
+        let slow = |seed: u64| {
+            if seed == 300 {
+                std::hint::black_box((0..2_000_000u64).fold(0u64, |a, b| a.wrapping_add(b * b)));
+            }
+            Ok(if seed >= 300 && seed.is_multiple_of(3) {
+                violation()
+            } else {
+                Outcome::Completed
+            })
+        };
+        let expected: Vec<u64> = (300..1_000).step_by(3).collect();
+        for jobs in [1, 2, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(jobs)
+                .build()
+                .unwrap();
+            let found = pool.install(|| hunt_all(0..1_000, slow)).unwrap();
+            let seeds: Vec<u64> = found.iter().map(|f| f.0).collect();
+            assert_eq!(seeds, expected, "{jobs} jobs");
+        }
+        assert_eq!(
+            hunt_all(0..100, fake),
+            Ok(vec![(7, Outcome::EventLimit), (9, violation())])
+        );
+        // The lowest error wins, even with failures below it.
+        let broken = |seed: u64| match seed {
+            5 | 50 => Err("broken".to_string()),
+            _ => fake(seed),
+        };
+        assert_eq!(hunt_all(0..100, broken), Err("seed 5: broken".into()));
     }
 
     #[test]
