@@ -16,6 +16,8 @@
 #   FARM_ROOT            state directory (default /var/lib/evocation-farm)
 #   FARM_BIN             use this evocation binary instead of downloading one
 #   FARM_BUDGET_SECONDS  stop starting chunks after this long (default 480)
+#   FARM_MAX_CHUNKS      also stop after this many chunks (default: no limit;
+#                        tests set it so a tick does an exact amount of work)
 #   FARM_NO_PUSH=1       write farm.json but do not push it
 #   FARM_CHUNK           seeds per hunt (default 500; check.sh uses fewer)
 #   FARM_DATA_REPO       push here instead (check.sh uses a local bare repo)
@@ -31,6 +33,7 @@ set -euo pipefail
 
 root=${FARM_ROOT:-/var/lib/evocation-farm}
 budget=${FARM_BUDGET_SECONDS:-480}
+max_chunks=${FARM_MAX_CHUNKS:-}
 release=https://github.com/rustiqz/evocation/releases/download/farm-latest
 data_repo=${FARM_DATA_REPO:-git@github.com:rustiqz/evocation-data.git}
 chunk=${FARM_CHUNK:-500}
@@ -44,6 +47,13 @@ if [[ -e $root/pause ]]; then
   log "paused: $root/pause exists"
   exit 0
 fi
+
+for setting in budget chunk max_chunks; do
+  if [[ -n ${!setting} && ! ${!setting} =~ ^[0-9]+$ ]]; then
+    log "error: $setting must be a whole number, got '${!setting}'"
+    exit 2
+  fi
+done
 
 mkdir -p "$root"/{bin,cursors,finds,data,tmp}
 # Timers never overlap, but a manual run might: one tick at a time.
@@ -122,6 +132,30 @@ fi
 
 empty='{"next_seed":0,"failures":0,"by_invariant":{},"recent":[]}'
 
+# Corrupt state heals itself: a finds file or cursor that cannot be read (a
+# full disk, a hand edit) would otherwise break every later tick. Its finds
+# file is moved aside to finds/<key>.json.corrupt (replacing an older one),
+# its cursor is removed, and the key starts again from seed 0.
+for t in "${targets[@]}"; do
+  key=${t/ /-}
+  finds=$root/finds/$key.json
+  cur=$root/cursors/$key
+  problem=
+  if [[ -f $finds ]] && ! jq -e '
+      (.next_seed | type == "number" and . >= 0 and . == floor)
+      and (.failures | type == "number") and (.by_invariant | type == "object")
+      and (.recent | type == "array")' "$finds" >/dev/null 2>&1; then
+    problem="$finds cannot be read"
+  elif [[ -f $cur && ! $(cat "$cur") =~ ^[0-9]+$ ]]; then
+    problem="$cur cannot be read"
+  fi
+  if [[ -n $problem ]]; then
+    log "error: $problem; ${t/ / (}) starts again from seed 0 (old finds in $finds.corrupt)"
+    [[ -f $finds ]] && mv -f "$finds" "$finds.corrupt"
+    rm -f "$cur"
+  fi
+done
+
 # The next seed for a key. The finds file is written before the cursor, so
 # after a crash between the two the finds file is ahead: take the larger.
 cursor() {
@@ -142,7 +176,16 @@ put() {
 # 3. Hunt until the budget is spent.
 declare -A broken # keys whose hunt failed this tick: not retried until the next
 started=$SECONDS
-while ((SECONDS - started < budget)); do
+chunks=0
+while true; do
+  if ((SECONDS - started >= budget)); then
+    log "time budget of $budget s spent"
+    break
+  fi
+  if [[ -n $max_chunks ]] && ((chunks >= max_chunks)); then
+    log "chunk limit of $max_chunks reached"
+    break
+  fi
   if [[ -e $root/pause ]]; then
     log "paused: $root/pause appeared; no more chunks"
     break
@@ -160,6 +203,7 @@ while ((SECONDS - started < budget)); do
   [[ -n $pick ]] || break
   read -r app variant <<<"$pick"
   key=$app-$variant
+  chunks=$((chunks + 1)) # a failed hunt counts too: it took its turn
   from=$best
   to=$((from + chunk))
 
@@ -191,14 +235,22 @@ while ((SECONDS - started < budget)); do
 done
 
 # 4. farm.json: one entry per app and variant, in `evocation list` order.
+# One key's state can never stop the others from being published: if its
+# entry cannot be built it is published as empty, and the next tick heals it.
+entry() { # entry APP VARIANT NEXT_SEED FINDS_FILE
+  jq -c --arg app "$1" --arg variant "$2" --argjson next "$3" '
+    { app: $app, variant: $variant, seeds_searched: $next, next_seed: $next,
+      failures, by_invariant, recent_finds: .recent }' "$4"
+}
 for t in "${targets[@]}"; do
   read -r app variant <<<"$t"
   key=$app-$variant
   finds=$root/finds/$key.json
   [[ -f $finds ]] || finds=/dev/stdin
-  jq -c --arg app "$app" --arg variant "$variant" --argjson next "$(cursor "$key")" '
-    { app: $app, variant: $variant, seeds_searched: $next, next_seed: $next,
-      failures, by_invariant, recent_finds: .recent }' "$finds" <<<"$empty"
+  if ! entry "$app" "$variant" "$(cursor "$key")" "$finds" <<<"$empty" 2>/dev/null; then
+    log "error: cannot read the state of $app ($variant); publishing it as empty"
+    entry "$app" "$variant" 0 /dev/stdin <<<"$empty"
+  fi
 done | jq -s --arg updated "$(now)" --arg build "$(cat "$root/bin/build.txt")" \
   --arg started "$(cat "$root/bin/started_at")" '
   { updated_at: $updated, build: $build, build_started_at: $started,
@@ -217,6 +269,11 @@ export GIT_SSH_COMMAND="ssh -i $root/ssh/deploy_key -o IdentitiesOnly=yes \
 git=(git -C "$root/data" -c user.name="evocation farm" -c user.email="farm@evocation.invalid")
 if [[ ! -d $root/data/.git ]]; then
   "${git[@]}" init -q -b main
+fi
+# Every time, so a changed FARM_DATA_REPO takes effect.
+if "${git[@]}" remote get-url origin >/dev/null 2>&1; then
+  "${git[@]}" remote set-url origin "$data_repo"
+else
   "${git[@]}" remote add origin "$data_repo"
 fi
 "${git[@]}" add farm.json

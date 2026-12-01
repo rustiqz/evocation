@@ -934,13 +934,21 @@ Two PRs: `feat/m8-farm` (CLI, CI, droplet scripts, publishing) and
      for the rest of the tick. `finds/<app>-<variant>.json` (totals and the
      last 20 finds) is written before the cursor, and records its own
      `next_seed`; the larger of the two wins, so a crash in between never
-     counts a chunk twice.
+     counts a chunk twice. Corrupt state heals itself: at the start of a
+     tick, a finds file or cursor that cannot be parsed is logged as an
+     error, the finds file is moved aside to `finds/<key>.json.corrupt`
+     (replacing an older one), the cursor is removed, and that key starts
+     again from seed 0. Building `farm.json` never fails because of one key:
+     an entry that cannot be read is published as empty.
   4. Write `farm.json` and publish it: the data repository keeps a single
      commit, amended and force-pushed, so it does not grow until February.
+     The `origin` URL is set before every push, so a changed data
+     repository takes effect.
      A failed push is retried on the next tick; hunting never waits for it.
   `FARM_ROOT`, `FARM_BIN`, `FARM_BUDGET_SECONDS` and `FARM_NO_PUSH=1` let it
   run locally against a scratch directory (used by `check.sh`), with
-  `FARM_CHUNK` (seeds per chunk) and `FARM_DATA_REPO` (push target) for
+  `FARM_CHUNK` (seeds per chunk), `FARM_DATA_REPO` (push target) and
+  `FARM_MAX_CHUNKS` (stop after this many chunks; unset means no limit) for
   tests. With `FARM_BIN` the build is `local`. Concurrent ticks are
   prevented with `flock`.
 - **systemd**: `evocation-farm.service` (oneshot, `User=farm`, `Nice=19`,
@@ -969,11 +977,16 @@ Two PRs: `feat/m8-farm` (CLI, CI, droplet scripts, publishing) and
   passwords and lists the listening ports.
 - **Tests**: `cli/tests/cli.rs` checks `hunt --all --json` against
   `evocation run` on every seed, with 1 and 4 jobs. `ops/farm.test.mjs`
-  (`node --test ops/` in `check.sh`) runs two ticks against a scratch
-  directory and checks `farm.json`'s shape. It also checks the totals
-  against `hunt --all` over the same seeds, that the cursors carry on, and
-  that a pause file changes nothing. A push to a local bare repository must
-  leave exactly one commit. `check.sh` also runs `bash -n` and, if
+  (`node --test ops/` in `check.sh`) runs ticks against a scratch directory
+  with a large time budget and a fixed `FARM_MAX_CHUNKS`, so every cursor is
+  exact. It checks:
+  - `farm.json`'s shape, and its totals against `hunt --all` over the same
+    seeds;
+  - the exact cursors after two ticks, in fewest-seeds order;
+  - that a corrupt finds file or cursor is moved aside and its key restarts;
+  - that the time budget stops a tick, and a pause file changes nothing;
+  - that a push to a local bare repository leaves exactly one commit, and a
+    changed `FARM_DATA_REPO` takes effect. `check.sh` also runs `bash -n` and, if
   installed, `shellcheck` on `ops/*.sh`.
 
 ## 23. Real runtime (M9)

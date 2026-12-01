@@ -95,6 +95,10 @@ systemctl status evocation-farm.timer                    # next and last run
 Each chunk logs one line, `farm: raft-kv (amnesia) seeds 0..500: 27
 failures`. A failed push or download is logged and retried on the next tick.
 
+Corrupt state heals itself. A finds file or cursor that cannot be read is
+logged as an error and moved aside to `finds/<app>-<variant>.json.corrupt`,
+and that app and variant starts again from seed 0.
+
 The state lives in `/var/lib/evocation-farm/`:
 
 | Path | What it holds |
@@ -126,5 +130,9 @@ FARM_ROOT=/tmp/farm FARM_BIN=target/release/evocation FARM_NO_PUSH=1 \
 jq . /tmp/farm/data/farm.json
 ```
 
-`FARM_CHUNK` sets the seeds per chunk, and `FARM_DATA_REPO` pushes somewhere
-other than the data repository, for example a local bare repository.
+- `FARM_CHUNK` sets the seeds per chunk.
+- `FARM_MAX_CHUNKS` stops a tick after that many chunks. Unset means no
+  limit, as in production. The tests use it so each tick does an exact
+  amount of work.
+- `FARM_DATA_REPO` pushes somewhere other than the data repository, for
+  example a local bare repository.
