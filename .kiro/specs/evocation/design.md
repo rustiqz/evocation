@@ -366,14 +366,16 @@ state at any step from the trace alone.
   resource first rejects a write.
 
 ## 15. CLI (M5/M6)
-Dependencies: `clap` (derive), `rayon`, `serde_json`. The only crate with files
-and threads.
+Dependencies: `clap` (derive), `rayon`, `serde_json`, and `ratatui` with
+`crossterm` for the terminal viewer (section 20). The only crate with files,
+threads and a terminal.
 ```
 evocation list
 evocation run    --app A [--variant V] --seed N [--swarm] [--trace out.jsonl]
 evocation hunt   --app A [--variant V] [--seeds 0..10000] [--jobs N] [--swarm]
 evocation replay --app A [--variant V] --file scenario.json [--trace out.jsonl]
 evocation shrink --app A [--variant V] (--seed N [--swarm] | --file f.json) [--out min.json]
+evocation tui    --app A [--variant V] (--seed N [--swarm] | --file f.json)
 ```
 `hunt` reports the **lowest** failing seed whatever the thread timing, and treats
 `EventLimit` as a failure to report. `run` and `replay` print outcome and trace
@@ -810,3 +812,41 @@ ends and its failure is reported as invariant `linearizability`.
 ## 19. Hunt farm (optional, R6.3)
 A script run on the droplet that executes `evocation hunt` over large seed ranges
 and writes a static summary. Nothing else depends on it.
+
+## 20. Terminal viewer (R6.5)
+`evocation tui` steps through one run's trace in the terminal (`cli/src/tui.rs`,
+ratatui over crossterm). Only `cli/` changes; the core and the apps are untouched,
+so N1-N3 still hold.
+- **One run.** The scenario comes from a seed (as `run`, with `--swarm` allowed)
+  or a file (as `replay`). It runs once through `AppSpec.run` before the screen
+  opens. Stepping only moves a cursor over the finished trace; nothing is
+  simulated again.
+- **Layout.**
+  - Top: app, variant, seed or file, and a banner: red with the violated
+    invariant, its time and message; green "passed" for a run with no
+    violation; yellow for the event limit. Below it, the cursor's position and
+    time.
+  - Left: the timeline, as index, time and one line per event (the web page's
+    wording). The cursor is highlighted, and the violation entry is in red.
+  - Right: a node table rebuilt from the entries up to the cursor. Status (up,
+    crashed or paused) comes from `Crash`, `Restart`, `Pause` and `Resume`.
+    Role and state come from the latest `State` event: term, log and commit
+    for Raft KV, holder and token, highest token or phase for the lock service.
+  - Bottom: the key help line, the time prompt while typing, or a note.
+- **Keys.** Up/Down or j/k one event; PgUp/PgDn one page (the timeline's
+  height); Home/End; `v` the violation; `t` then a time in ms (up to three
+  decimals, parsed exactly, no floats) and Enter jumps to the first entry at
+  or after it, or the last entry if there is none (Esc cancels, bad input
+  leaves the cursor and says so); `q`, Esc or Ctrl-C quits.
+- **Terminal.** `ratatui::try_init` enters raw mode and the alternate screen
+  and installs a panic hook that restores the terminal. `ratatui::restore`
+  runs on every way out of the loop, including a terminal error. If stdout is
+  not a terminal the command exits 2 with a message, before running anything.
+  The exit code is otherwise the one `run` would give (0 passed, 1 violation
+  or event limit).
+- **Tests** (no real terminal): `Viewer` draws into ratatui's `TestBackend`
+  and takes key events directly. They cover the banner for lock-service buggy
+  seed 11, `v` landing on trace entry 1562, `t` with whole and fractional
+  times, past the end and with bad input, "passed" for raft-kv correct seed 1,
+  the stepping keys, the node table following seed 453's pause, and the time
+  parser.

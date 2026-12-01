@@ -65,6 +65,28 @@ target/release/evocation run --app raft-kv --variant stale-reads --seed 53 --tra
 
 `./demo.sh` runs the whole tour (about 4 seconds on 8 cores). The full check (`./check.sh`) also needs `rustup component add clippy rustfmt` and `rustup target add wasm32-unknown-unknown`.
 
+## Terminal viewer
+
+Step through one run in the terminal:
+
+```sh
+target/release/evocation tui --app lock-service --seed 11
+target/release/evocation tui --app raft-kv --variant figure-8 --file apps/raft-kv/scenarios/figure-8.json
+```
+
+The scenario runs once. The viewer then walks its finished trace and simulates nothing again:
+- **Top:** a banner names the violated invariant and its time, or says the run passed.
+- **Left:** the event timeline.
+- **Right:** each node's status, role and state at the cursor.
+
+Keys:
+- **Up/Down or j/k:** one event.
+- **PgUp/PgDn:** one page.
+- **Home/End:** first or last event.
+- **v:** the violation.
+- **t:** type a time in ms, then Enter, to jump there.
+- **q:** quit.
+
 ## The two apps
 
 Both apps are built on the same core, in separate folders: `apps/lock-service` and `apps/raft-kv`. Each has variants: versions of the same app with one rule broken, or run in a broken environment. The counts below are failing seeds out of 0..499, from `evocation run` on this build.

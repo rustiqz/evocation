@@ -64,6 +64,8 @@ of distributed algorithms. Deadline: Dec 4, 2026, 2:00 PM PT (Kiroween, Skeleton
 - R6.3 Optional hunt farm on a DigitalOcean droplet publishing results; the
   playground never depends on it.
 - R6.4 README and demo script.
+- R6.5 Optional terminal viewer: `evocation tui --app A [--variant V] (--seed N | --file F)`
+  steps through one run's trace.
 
 ## Non-functional requirements
 - N1. Determinism: no wall clock, no threads in a simulation, no real I/O, no
@@ -77,5 +79,5 @@ of distributed algorithms. Deadline: Dec 4, 2026, 2:00 PM PT (Kiroween, Skeleton
 - N7. MIT license.
 
 ## Out of scope
-ratatui TUI (cut), real networking in apps, async runtimes, Byzantine faults, Raft
+Real networking in apps, async runtimes, Byzantine faults, Raft
 membership changes and snapshots, disk corruption, fsync errors, disk latency.

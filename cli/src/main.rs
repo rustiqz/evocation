@@ -14,10 +14,12 @@
 // `println!` and friends panic on write errors; output goes through `Out`.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod tui;
+
 use clap::{Args, Parser, Subcommand};
 use evocation_core::{AppSpec, Outcome, Time};
 use rayon::prelude::*;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -86,6 +88,23 @@ enum Command {
         /// Write the shrunk scenario here, as JSON.
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Step through one run's trace in the terminal.
+    ///
+    /// The scenario (from a seed, as `run`, or a file, as `replay`) runs once;
+    /// stepping only moves through the finished trace. Keys: up/down or j/k
+    /// one event, PgUp/PgDn one page, Home/End, v the violation, t a time in
+    /// ms, q quit. Exit code as for `run`.
+    Tui {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        source: Source,
+        /// Generate the seed's scenario in swarm mode (see `run --help`).
+        ///
+        /// Only with --seed: a file already holds its faults.
+        #[arg(long, conflicts_with = "file")]
+        swarm: bool,
     },
 }
 
@@ -266,6 +285,32 @@ fn execute(command: Command, out: &mut Out) -> Result<Exit, String> {
                 (None, None) => return Err("give --seed or --file".into()), // clap prevents this
             };
             shrink_command(out, &app, &variant, &scenario, out_path.as_deref())
+        }
+        Command::Tui {
+            target,
+            source,
+            swarm,
+        } => {
+            // Check first, so `evocation tui ... | cat` fails cleanly.
+            if !io::stdout().is_terminal() {
+                return Err("tui needs a terminal (stdout is not one)".into());
+            }
+            let (app, variant) = resolve(&target)?;
+            let (scenario, from) = match (source.seed, &source.file) {
+                (Some(seed), _) => {
+                    let swarm_note = if swarm { ", swarm" } else { "" };
+                    let scenario = generate(&app, &variant, seed, swarm)?;
+                    (scenario, format!("seed {seed}{swarm_note}"))
+                }
+                (None, Some(file)) => (read(file)?, format!("file {}", file.display())),
+                (None, None) => return Err("give --seed or --file".into()), // clap prevents this
+            };
+            // The one and only run: the viewer just walks its trace.
+            let report = (app.run)(&variant, &scenario)?;
+            let exit = exit_for(&report.outcome);
+            let title = format!("{} ({variant}), {from}", app.name);
+            tui::show(tui::Viewer::new(title, &scenario, report)?)?;
+            Ok(exit)
         }
     }
 }

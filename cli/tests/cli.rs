@@ -529,3 +529,23 @@ fn swarm_needs_a_seed_when_shrinking() {
     assert_eq!(r.code, 2, "{}", r.stdout);
     assert!(r.stderr.contains("--seed"), "{}", r.stderr);
 }
+
+#[test]
+fn tui_without_a_terminal_exits_2_and_runs_nothing() {
+    // The test harness captures stdout, so it is not a terminal.
+    let r = evocation(&["tui", "--app", "lock-service", "--seed", "11"]);
+    assert_eq!(r.code, 2, "{}", r.stdout);
+    assert!(r.stderr.contains("tui needs a terminal"), "{}", r.stderr);
+    assert!(r.stdout.is_empty(), "{}", r.stdout);
+    // Usage errors still come first, from clap.
+    let r = evocation(&[
+        "tui",
+        "--app",
+        "lock-service",
+        "--file",
+        "x.json",
+        "--swarm",
+    ]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("cannot be used with"), "{}", r.stderr);
+}
