@@ -1,0 +1,27 @@
+# One tick of the hunt farm (ops/farm.sh). Started by evocation-farm.timer.
+[Unit]
+Description=Evocation hunt farm: one tick
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=farm
+Group=farm
+Environment=HOME=/var/lib/evocation-farm
+ExecStart=/usr/local/lib/evocation-farm/farm.sh
+# The budget is 8 minutes; leave room for the last chunk and the push.
+TimeoutStartSec=15min
+
+# The lowest priority there is: the farm only uses otherwise idle CPU (R8.1).
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+MemoryMax=300M
+
+# It may write its state directory and nothing else.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/evocation-farm
