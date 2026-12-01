@@ -3,9 +3,11 @@
 // The fixtures are real traces, written by the CLI (see web/fixtures/README.md):
 //   lock-service buggy seed 11: 1563 entries, hash 9d7181b323e073f3
 //   raft-kv correct seed 1:     6178 entries, hash 57a470604bb08ca7
+//   lock-service buggy seed 11 --swarm: 2083 entries, hash 85c13bae2982911d
+//   raft-kv amnesia seed 11 --swarm:    3057 entries, hash 37a4299f62c39b74
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { buildModel, clusterAt, indexAt } from "./static/model.js";
 
@@ -54,10 +56,31 @@ test("lock-service seed 11: every message arrives or is dropped, except the last
   const before = clusterAt(lockModel, end.time, indexAt(lock, end.time) - 2);
   assert.equal(lock[before.index].event.type, "Note");
   assert.equal(before.inFlight.length, 0);
-  // Every Delivered event is paired with a message of the same payload.
-  for (const m of lockModel.messages) {
-    if (m.endIndex === null || m.dropped) continue;
-    assert.deepEqual(lock[m.endIndex].event.payload, m.payload);
+});
+
+test("every fixture: each arrival and drop is paired with exactly one message", () => {
+  const names = readdirSync(new URL("./fixtures/", import.meta.url))
+    .filter((f) => f.endsWith(".jsonl")).map((f) => f.slice(0, -".jsonl".length));
+  assert.equal(names.length, 4);
+  for (const name of names) {
+    const entries = load(name);
+    const nodes = 1 + Math.max(...entries.filter((e) => e.event.type === "Start").map((e) => e.event.node));
+    const model = buildModel(entries, nodes);
+    const pairedAt = new Map(); // entry index -> messages that end there
+    for (const m of model.messages) {
+      if (m.endIndex === null) continue;
+      pairedAt.set(m.endIndex, (pairedAt.get(m.endIndex) ?? 0) + 1);
+      // No message ends before it is sent (a random drop is the entry after).
+      assert.ok(m.endIndex > m.sentIndex && m.end >= m.sent, `${name}: entry ${m.endIndex}`);
+      const ev = entries[m.endIndex].event;
+      assert.equal(ev.type, m.dropped ? "Dropped" : "Delivered", `${name}: entry ${m.endIndex}`);
+      if (!m.dropped) assert.deepEqual(m.payload, ev.payload, `${name}: entry ${m.endIndex}`);
+    }
+    entries.forEach(({ event }, i) => {
+      if (event.type === "Delivered" || event.type === "Dropped") {
+        assert.equal(pairedAt.get(i), 1, `${name}: entry ${i} (${event.type})`);
+      }
+    });
   }
 });
 

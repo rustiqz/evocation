@@ -18,13 +18,22 @@ export const FAULTS = new Set([
   "LyingDiskStart", "LyingDiskEnd", "SlowStart", "SlowEnd",
 ]);
 
-// An endpoint as a short key: "n3" for node 3, "c" for any client. The view
-// draws all clients as one point, so they count as one endpoint here too.
+// An endpoint as a short key for drawing: "n3" for node 3, "c" for any
+// client. The view draws all clients as one point.
 export function endpointKey(e) {
   return "Node" in e ? `n${e.Node}` : "c";
 }
 
-const linkKey = (from, to) => `${endpointKey(from)}>${endpointKey(to)}`;
+// A link as drawn, between endpoint keys ("n1>n3"). Cut links use it.
+const drawnLink = (from, to) => `${endpointKey(from)}>${endpointKey(to)}`;
+
+// The link a message travels on, between real endpoints: each client is its
+// own endpoint here ("c0", "c1"), or requests from different clients to one
+// node would be mixed up.
+const linkOf = (from, to) => {
+  const end = (e) => ("Node" in e ? `n${e.Node}` : `c${e.Client}`);
+  return `${end(from)}>${end(to)}`;
+};
 
 // Everything about a run that does not depend on the cursor, worked out once.
 //
@@ -35,75 +44,158 @@ const linkKey = (from, to) => `${endpointKey(from)}>${endpointKey(to)}`;
 // markers: [{ index, time, type, event }] for every fault and the violation.
 //
 // How sends and arrivals pair up. The trace does not name messages, so they
-// are matched first in, first out on each link (from, to):
+// are matched on each link (from, to), oldest first:
 // - `Sent` adds a message. A client request has no `Sent`: its `Invoke` is
 //   the send.
 // - `Duplicated` comes right after its `Sent` and adds a second copy of it.
 // - `Delivered` takes the oldest message on the link with the same payload.
-// - `Dropped` has no payload in the trace. A random drop comes right after its
-//   `Sent` (the network lost it on the way in), so it takes the newest message
-//   on the link. Any other drop (partition, destination down) happens on
-//   arrival and takes the oldest message on the link.
+// - `Dropped` has no payload in the trace.
+//   - A random drop comes right after its `Sent` (the network lost it on the
+//     way in), so it takes the newest message on the link.
+//   - A partition or destination-down drop happens on arrival. Network delays
+//     reorder messages, and messages held at a paused node are delivered on
+//     Resume, so the oldest message on the link is not always the one lost.
+//     The drop takes the oldest message whose payload has more copies in
+//     flight than later deliveries on the link still need (see `needs`), or
+//     the oldest if there is none.
 // Each arrival takes exactly one message from its own link, so the number in
-// flight on every link is always exact; only which of several look-alike
-// messages arrived can be a guess.
+// flight on every link is always exact.
 export function buildModel(entries, nodeCount) {
-  const messages = [];
   const markers = [];
-  const queues = new Map(); // link key -> messages in flight, oldest first
-
-  const queue = (key) => {
-    if (!queues.has(key)) queues.set(key, []);
-    return queues.get(key);
-  };
-  const send = (from, to, payload, time, index) => {
-    const message = {
-      from: endpointKey(from), to: endpointKey(to), payload,
-      sent: time, sentIndex: index, end: null, endIndex: null, dropped: false, reason: null,
-    };
-    messages.push(message);
-    queue(linkKey(from, to)).push(message);
-  };
-  const arrive = (message, time, index, reason = null) => {
-    Object.assign(message, { end: time, endIndex: index, dropped: reason !== null, reason });
-  };
-
   entries.forEach(({ time, event: ev }, index) => {
     if (FAULTS.has(ev.type) || ev.type === "Violation") {
       markers.push({ index, time, type: ev.type, event: ev });
     }
-    switch (ev.type) {
-      case "Sent":
-        send(ev.from, ev.to, ev.payload, time, index);
-        break;
-      case "Invoke":
-        // A request to a node that does not exist is never sent (sim.rs).
-        if (ev.node < nodeCount) send({ Client: ev.id.client }, { Node: ev.node }, ev.request, time, index);
-        break;
-      case "Duplicated": {
-        const q = queue(linkKey(ev.from, ev.to));
-        const original = q[q.length - 1];
-        if (original) send(ev.from, ev.to, original.payload, time, index);
+  });
+
+  const steps = networkSteps(entries, nodeCount);
+  const groups = needs(steps);
+  const messages = [];
+  const queues = new Map(); // link -> [{ message, group }] in flight, oldest first
+
+  const arrive = (q, at, time, index, reason = null) => {
+    const [{ message, group }] = q.splice(at, 1);
+    group.inFlight--;
+    Object.assign(message, { end: time, endIndex: index, dropped: reason !== null, reason });
+  };
+
+  for (const step of steps) {
+    const { index, link } = step;
+    const { time } = entries[index];
+    if (!queues.has(link)) queues.set(link, []);
+    const q = queues.get(link);
+    const group = step.group;
+    switch (step.kind) {
+      case "send": {
+        const message = {
+          from: endpointKey(step.from), to: endpointKey(step.to), payload: step.payload,
+          sent: time, sentIndex: index, end: null, endIndex: null, dropped: false, reason: null,
+        };
+        messages.push(message);
+        q.push({ message, group });
+        group.seen++;
+        group.inFlight++;
         break;
       }
-      case "Delivered": {
-        const q = queue(linkKey(ev.from, ev.to));
-        const payload = JSON.stringify(ev.payload);
-        let at = q.findIndex((m) => JSON.stringify(m.payload) === payload);
+      case "deliver": {
+        group.seen++;
+        let at = q.findIndex((m) => m.group === group);
         if (at === -1 && q.length > 0) at = 0; // never expected; keeps the counts exact
-        if (at !== -1) arrive(q.splice(at, 1)[0], time, index);
+        if (at !== -1) arrive(q, at, time, index);
         break;
       }
-      case "Dropped": {
-        const q = queue(linkKey(ev.from, ev.to));
-        const message = ev.reason === "Random" ? q.pop() : q.shift();
-        if (message) arrive(message, time, index, ev.reason);
+      case "drop": {
+        if (q.length === 0) break;
+        let at = q.length - 1; // a random drop: the message just sent
+        if (step.reason !== "Random") {
+          at = q.findIndex((m) => m.group.inFlight > need(m.group));
+          if (at === -1) at = 0;
+        }
+        arrive(q, at, time, index, step.reason);
         break;
       }
     }
-  });
+  }
 
   return { entries, nodeCount, messages, markers };
+}
+
+// The trace's network events, one step each, in order:
+//   { index, kind: "send" | "deliver" | "drop", link, key, from, to, payload, reason }
+// `key` is the payload as JSON, computed once per entry. A Duplicated step
+// copies the payload of the latest send on its link (the Sent just before it).
+function networkSteps(entries, nodeCount) {
+  const steps = [];
+  const latest = new Map(); // link -> { payload, key } of its latest send
+  entries.forEach(({ event: ev }, index) => {
+    switch (ev.type) {
+      case "Sent":
+      case "Invoke": {
+        // A request to a node that does not exist is never sent (sim.rs).
+        if (ev.type === "Invoke" && ev.node >= nodeCount) return;
+        const from = ev.type === "Sent" ? ev.from : { Client: ev.id.client };
+        const to = ev.type === "Sent" ? ev.to : { Node: ev.node };
+        const payload = ev.type === "Sent" ? ev.payload : ev.request;
+        const link = linkOf(from, to);
+        const key = JSON.stringify(payload);
+        latest.set(link, { payload, key });
+        steps.push({ index, kind: "send", link, key, from, to, payload });
+        break;
+      }
+      case "Duplicated": {
+        const link = linkOf(ev.from, ev.to);
+        const original = latest.get(link);
+        if (original) steps.push({ index, kind: "send", link, from: ev.from, to: ev.to, ...original });
+        break;
+      }
+      case "Delivered":
+        steps.push({ index, kind: "deliver", link: linkOf(ev.from, ev.to), key: JSON.stringify(ev.payload) });
+        break;
+      case "Dropped":
+        steps.push({ index, kind: "drop", link: linkOf(ev.from, ev.to), reason: ev.reason });
+        break;
+    }
+  });
+  return steps;
+}
+
+// How many copies of each payload on each link the rest of the trace needs.
+//
+// One group per (link, payload): its sends and deliveries in trace order.
+// After the group's first k of them, `balance[k]` is deliveries minus sends.
+// Later deliveries need as many copies in flight as the highest the balance
+// still climbs from where it is: need = max over later k of
+// balance[k] - balance[seen], at least 0. `highest[k]` is the highest
+// balance from k on, so each lookup is O(1). Sets `step.group` on each send
+// and delivery and returns the groups.
+function needs(steps) {
+  const groups = new Map(); // link + payload -> group
+  for (const step of steps) {
+    if (step.kind === "drop") continue;
+    const id = `${step.link} ${step.key}`;
+    if (!groups.has(id)) groups.set(id, { balance: [0], highest: null, seen: 0, inFlight: 0 });
+    const group = groups.get(id);
+    const { balance } = group;
+    balance.push(balance[balance.length - 1] + (step.kind === "deliver" ? 1 : -1));
+    step.group = group;
+  }
+  for (const group of groups.values()) {
+    const { balance } = group;
+    group.highest = new Array(balance.length);
+    let high = -Infinity;
+    for (let k = balance.length - 1; k >= 0; k--) {
+      high = Math.max(high, balance[k]);
+      group.highest[k] = high;
+    }
+  }
+  return groups;
+}
+
+// Copies of a group's payload that later deliveries on its link still need.
+function need(group) {
+  const { balance, highest, seen } = group;
+  if (seen + 1 >= balance.length) return 0;
+  return Math.max(0, highest[seen + 1] - balance[seen]);
 }
 
 // The index of the last entry at or before `time`, or -1 if there is none.
@@ -165,13 +257,13 @@ export function clusterAt(model, time, index = indexAt(model.entries, time), fla
       // it has healed (net.rs counts them the same way).
       case "Partition":
         for (const [a, b] of ev.links) {
-          const key = linkKey(a, b);
+          const key = drawnLink(a, b);
           cuts.set(key, (cuts.get(key) ?? 0) + 1);
         }
         break;
       case "Heal":
         for (const [a, b] of ev.links) {
-          const key = linkKey(a, b);
+          const key = drawnLink(a, b);
           if ((cuts.get(key) ?? 0) <= 1) cuts.delete(key);
           else cuts.set(key, cuts.get(key) - 1);
         }
