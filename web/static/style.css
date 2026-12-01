@@ -72,3 +72,96 @@ button:disabled { cursor: default; }
 .node dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.5rem; margin: 0.2rem 0 0; }
 .node dt { color: var(--muted); }
 .node dd { margin: 0; }
+
+/* ----- playback and the time timeline ----- */
+/* The markers sit in a strip above the slider. The strip is inset by about
+   half a slider thumb on each side, so a marker lines up with the thumb at
+   the same time. */
+.track { margin: 0.25rem 0; }
+.markers { position: relative; height: 1rem; margin: 0 8px; }
+.marker { position: absolute; top: 0; width: 6px; height: 1rem; padding: 0; margin-left: -3px;
+  border: none; border-radius: 2px; background: var(--accent); }
+.marker.violation { background: var(--bad); width: 8px; margin-left: -4px; }
+.marker:hover, .marker:focus-visible { outline: 2px solid var(--fg); }
+#scrubber { width: 100%; margin: 0.25rem 0 0; }
+.hint { margin: 0.25rem 0; font-size: 0.85rem; }
+
+/* ----- cluster view -----
+   Every colour is a variable, with a dark set below, so the view reads on a
+   light or a dark background. */
+:root {
+  --cv-bg: #ffffff;
+  --cv-text: #1d2327;
+  --cv-node-text: #ffffff;
+  --cv-link: #dfe4e8;
+  --cv-cut: #c62828;
+  --cv-msg: #1d2327;
+  --cv-drop: #e53935;
+  --cv-client: #5f6b73;
+  --cv-crashed: #a7b0b6;
+  --cv-paused: #e0a800;
+  --cv-role: #607d8b;              /* any role without its own colour */
+  --cv-leader: #2557a7;
+  --cv-candidate: #c2570c;
+  --cv-follower: #4f7c8a;
+  --cv-coordinator: #6b3fa0;
+  --cv-resource: #2e7d32;
+  --cv-locker: #00796b;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --cv-bg: #161b1f;
+    --cv-text: #e3e8eb;
+    --cv-node-text: #0e1214;
+    --cv-link: #2c353b;
+    --cv-cut: #ff6b6b;
+    --cv-msg: #f1f4f6;
+    --cv-drop: #ff5252;
+    --cv-client: #9aa7ae;
+    --cv-crashed: #4a5358;
+    --cv-paused: #ffd54f;
+    --cv-role: #90a4ae;
+    --cv-leader: #82b1ff;
+    --cv-candidate: #ffab70;
+    --cv-follower: #8fc1cc;
+    --cv-coordinator: #c39bff;
+    --cv-resource: #81c784;
+    --cv-locker: #4dd0c1;
+  }
+}
+
+.cluster { display: block; width: 100%; max-width: 28rem; height: auto; margin: 0 auto;
+  background: var(--cv-bg); border: 1px solid var(--line); border-radius: 6px; }
+.cluster text { fill: var(--cv-text); font: 13px ui-monospace, monospace; text-anchor: middle;
+  dominant-baseline: middle; }
+.cluster .link { stroke: var(--cv-link); stroke-width: 1.5; }
+.cluster .cut { stroke: var(--cv-cut); stroke-width: 2.5; stroke-dasharray: 7 5; }
+.cluster .client { fill: var(--cv-client); }
+.cluster .node circle { fill: var(--cv-role); stroke: var(--cv-bg); stroke-width: 2; }
+.cluster .node text.name { fill: var(--cv-node-text); font-weight: 700; }
+.cluster .node.crashed circle { fill: var(--cv-crashed); }
+.cluster .node.crashed text { fill: var(--cv-text); }
+.cluster .node.paused circle { stroke: var(--cv-paused); stroke-width: 5; }
+.cluster .msg { fill: var(--cv-msg); }
+.cluster .msg.unfinished { fill: none; stroke: var(--cv-msg); stroke-width: 1.5; }
+.cluster .drop { fill: var(--cv-drop); }
+
+/* Role colours, on the node circles and the legend swatches. A crashed node
+   has no role, so it stays grey. */
+.cluster .node[data-role="leader"] circle, .swatch[data-role="leader"] { fill: var(--cv-leader); background: var(--cv-leader); }
+.cluster .node[data-role="candidate"] circle, .swatch[data-role="candidate"] { fill: var(--cv-candidate); background: var(--cv-candidate); }
+.cluster .node[data-role="follower"] circle, .swatch[data-role="follower"] { fill: var(--cv-follower); background: var(--cv-follower); }
+.cluster .node[data-role="coordinator"] circle, .swatch[data-role="coordinator"] { fill: var(--cv-coordinator); background: var(--cv-coordinator); }
+.cluster .node[data-role="resource"] circle, .swatch[data-role="resource"] { fill: var(--cv-resource); background: var(--cv-resource); }
+.cluster .node[data-role="locker"] circle, .swatch[data-role="locker"] { fill: var(--cv-locker); background: var(--cv-locker); }
+
+.legend { display: flex; flex-wrap: wrap; gap: 0.25rem 0.9rem; font-size: 0.85rem; margin: 0.25rem auto;
+  max-width: 28rem; box-sizing: border-box; padding: 0.3rem 0.6rem; border-radius: 6px;
+  background: var(--cv-bg); color: var(--cv-text); border: 1px solid var(--line); }
+.legend .item { display: inline-flex; align-items: center; gap: 0.3rem; }
+.swatch { display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 50%; background: var(--cv-role); }
+.swatch.crashed { background: var(--cv-crashed); }
+.swatch.paused { background: transparent; border: 3px solid var(--cv-paused); box-sizing: border-box; }
+.swatch.msg { width: 0.5rem; height: 0.5rem; background: var(--cv-msg); }
+.swatch.drop { background: var(--cv-drop); }
+.swatch.cut { width: 1.2rem; height: 0; border-radius: 0; border-top: 2px dashed var(--cv-cut); background: none; }

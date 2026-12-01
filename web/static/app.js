@@ -6,6 +6,8 @@
 //   as received, never parsed and re-serialized (that would round u64 seeds).
 // - All text is set with textContent, never innerHTML.
 
+import { buildModel, clusterAt, indexAt } from "./model.js";
+
 const $ = (id) => document.getElementById(id);
 
 // ----- talking to the worker -----
@@ -263,6 +265,7 @@ function target() {
 }
 
 function clearResults() {
+  pause();
   clearStory();
   $("shrink-panel").hidden = true;
   $("run-panel").hidden = true;
@@ -344,7 +347,10 @@ async function doHunt() {
 
 // ----- run -----
 
-let run = null; // { entries, outcome, summary, index }
+// The run on show. `index` is the selected entry and `time` the cursor's
+// virtual time in microseconds: the entry's own time after a click, anything
+// between two entries during playback. `model` is model.js's view of it.
+let run = null; // { entries, outcome, summary, index, time, model }
 
 async function doRun() {
   const { app, variant } = target();
@@ -363,7 +369,8 @@ async function runSource({ app, variant }, source, label, cli, fromGallery = fal
   status("seed-status", `running ${label}...`, true);
   const result = await call("run", [app, variant, source]);
   status("seed-status", "");
-  run = { ...result, index: 0 };
+  pause();
+  run = { ...result, index: 0, time: 0, model: buildModel(result.entries, result.summary.nodes) };
   const violation = result.outcome.kind === "violation";
   setText("run-title", `${app} (${variant}), ${label}: ${result.summary.nodes} nodes, ` +
     `${result.summary.faults.length} faults, deadline ${seconds(result.summary.deadline)}`);
@@ -374,6 +381,9 @@ async function runSource({ app, variant }, source, label, cli, fromGallery = fal
   setText("run-cli", cli);
   $("to-violation").disabled = !violation;
   $("slider").max = String(Math.max(0, result.entries.length - 1));
+  $("scrubber").max = String(endTime());
+  renderMarkers();
+  renderLegend();
   $("run-panel").hidden = false;
   // Land on the failure: that is what there is to see.
   select(violation ? result.outcome.event_index : 0);
@@ -436,11 +446,33 @@ async function doReplayShrunk() {
 const WINDOW = 40;
 const RECENT_MESSAGES = 25;
 
+// Select one entry: the cursor moves to its time. Every pane follows, the
+// time timeline included.
 function select(index) {
   if (!run) return;
   const last = run.entries.length - 1;
   run.index = Math.max(0, Math.min(last, index));
+  run.time = run.entries[run.index].time;
   renderTimeline();
+}
+
+// Move the cursor to a virtual time (the timeline, playback). The selected
+// entry becomes the last one at or before it, so the event list follows.
+function setTime(time) {
+  if (!run) return;
+  run.time = Math.max(0, Math.min(endTime(), time));
+  const index = Math.max(0, indexAt(run.entries, run.time));
+  if (index !== run.index) {
+    run.index = index;
+    renderTimeline(); // re-renders the cluster too
+  } else {
+    renderCursor();
+  }
+}
+
+// The time of the last entry: where the timeline ends.
+function endTime() {
+  return run.entries[run.entries.length - 1].time;
 }
 
 function entryRow(i, entry, extraClass) {
@@ -478,6 +510,7 @@ function renderTimeline() {
 
   renderNodes();
   renderMessages();
+  renderCursor();
 }
 
 // Rebuild every node from the trace up to the selected entry: the latest
@@ -534,6 +567,181 @@ function renderMessages() {
   $("messages").replaceChildren(...rows);
 }
 
+// ----- playback -----
+
+// Speeds are virtual time per real second. 1x plays 1 ms of virtual time
+// each second, slow enough to follow one message (most take 1 to 200 ms).
+const US_PER_SECOND = { 1: 1_000, 10: 10_000, 100: 100_000 };
+// A dropped message flashes for this many real seconds at any speed.
+const FLASH_SECONDS = 0.6;
+
+let playing = null; // { last } (the previous frame's timestamp, ms) while playing
+
+function speed() {
+  return US_PER_SECOND[$("speed").value];
+}
+
+function play() {
+  if (!run || playing) return;
+  if (run.time >= endTime()) select(0); // at the end: play from the start
+  playing = { last: null };
+  setText("play", "Pause");
+  requestAnimationFrame(tick);
+}
+
+function pause() {
+  playing = null;
+  setText("play", "Play");
+}
+
+// One animation frame: move the cursor by the real time since the last one.
+function tick(now) {
+  if (!playing) return;
+  const elapsed = playing.last === null ? 0 : (now - playing.last) / 1000;
+  playing.last = now;
+  const time = run.time + elapsed * speed();
+  if (time >= endTime()) pause();
+  setTime(time);
+  if (playing) requestAnimationFrame(tick);
+}
+
+// The timeline's thumb, the time readout and the cluster view.
+function renderCursor() {
+  $("scrubber").value = String(Math.floor(run.time));
+  setText("clock", `${seconds(Math.floor(run.time))} of ${seconds(endTime())}`);
+  renderCluster();
+}
+
+// One button above the timeline per fault and for the violation. Clicking
+// one selects its event.
+function renderMarkers() {
+  const end = endTime() || 1;
+  $("markers").replaceChildren(...run.model.markers.map(({ index, time, type, event }) => {
+    const label = `${seconds(time)}: ${describeEvent(event)}`;
+    const marker = el("button", `marker${type === "Violation" ? " violation" : ""}`);
+    marker.type = "button";
+    marker.title = label;
+    marker.setAttribute("aria-label", label);
+    marker.style.left = `${(time / end) * 100}%`;
+    marker.addEventListener("click", () => select(index));
+    return marker;
+  }));
+}
+
+// ----- cluster view -----
+
+const SVG = "http://www.w3.org/2000/svg";
+const SIZE = 400; // the view box is SIZE x SIZE
+const RING = 140; // radius of the circle the nodes sit on
+const NODE = 24; // radius of a node
+
+function svg(tag, attrs, text) {
+  const node = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// Where an endpoint key ("n3", or "c" for the clients) is drawn: nodes on a
+// circle starting at the top, the clients in the middle.
+function place(key, count) {
+  if (key === "c") return { x: SIZE / 2, y: SIZE / 2 };
+  const angle = -Math.PI / 2 + (2 * Math.PI * Number(key.slice(1))) / count;
+  return { x: SIZE / 2 + RING * Math.cos(angle), y: SIZE / 2 + RING * Math.sin(angle) };
+}
+
+// A point `f` of the way from a to b, moved `side` units to the right of the
+// direction of travel, so messages each way on one link stay apart.
+function along(a, b, f, side) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const length = Math.hypot(dx, dy) || 1;
+  return { x: a.x + dx * f - (dy / length) * side, y: a.y + dy * f + (dx / length) * side };
+}
+
+function renderCluster() {
+  const count = run.summary.nodes;
+  const view = clusterAt(run.model, run.time, run.index, FLASH_SECONDS * speed());
+  const at = (key) => place(key, count);
+  const parts = [];
+
+  // Every link between two nodes, faint; cut links dashed red on top.
+  for (let a = 0; a < count; a++) {
+    for (let b = a + 1; b < count; b++) {
+      const p = at(`n${a}`);
+      const q = at(`n${b}`);
+      parts.push(svg("line", { class: "link", x1: p.x, y1: p.y, x2: q.x, y2: q.y }));
+    }
+  }
+  for (const [from, to] of view.cut) {
+    const p = at(from);
+    const q = at(to);
+    const line = svg("line", { class: "cut", x1: p.x, y1: p.y, x2: q.x, y2: q.y });
+    line.append(svg("title", {}, `${from} -> ${to} cut`));
+    parts.push(line);
+  }
+
+  // The clients, then the nodes.
+  const c = at("c");
+  parts.push(svg("rect", { class: "client", x: c.x - 6, y: c.y - 6, width: 12, height: 12 }));
+  parts.push(svg("text", { class: "sub", x: c.x, y: c.y + 22 }, "clients"));
+  for (const node of view.nodes) {
+    const p = at(`n${node.id}`);
+    const group = svg("g", { class: `node ${node.status}` });
+    // The role goes in an attribute, never a class name: it is app text.
+    if (node.role !== null) group.setAttribute("data-role", String(node.role));
+    group.append(svg("circle", { cx: p.x, cy: p.y, r: NODE }));
+    group.append(svg("text", { class: "name", x: p.x, y: p.y }, `n${node.id}`));
+    // Role and term (or why there is none) under the node.
+    const role = node.status === "crashed" ? "crashed"
+      : [node.role, node.term === null ? null : `t${node.term}`, node.status === "paused" ? "paused" : null]
+        .filter((x) => x !== null).join(" ");
+    group.append(svg("text", { class: "sub", x: p.x, y: p.y + NODE + 13 }, role));
+    parts.push(group);
+  }
+
+  // Messages in flight move along their link; drops flash red where they
+  // happened (at the sender for a random loss, at the receiver otherwise).
+  for (const m of view.inFlight) {
+    const p = along(at(m.from), at(m.to), m.progress, 5);
+    const dot = svg("circle", { class: m.end === null ? "msg unfinished" : "msg", cx: p.x, cy: p.y, r: 4 });
+    dot.append(svg("title", {}, `${m.from} -> ${m.to} ${compact(m.payload)}`));
+    parts.push(dot);
+  }
+  const flash = FLASH_SECONDS * speed();
+  for (const m of view.drops) {
+    const p = along(at(m.from), at(m.to), m.reason === "Random" ? 0 : 1, 5);
+    const fade = flash > 0 ? 1 - (run.time - m.end) / flash : 1;
+    const dot = svg("circle", { class: "drop", cx: p.x, cy: p.y, r: 7, opacity: Math.max(0.2, fade).toFixed(2) });
+    dot.append(svg("title", {}, `${m.from} -> ${m.to} dropped (${m.reason})`));
+    parts.push(dot);
+  }
+
+  $("cluster").replaceChildren(...parts);
+  setText("in-flight", `${view.inFlight.length} in flight` +
+    (view.cut.length ? `, ${view.cut.length} link${view.cut.length === 1 ? "" : "s"} cut` : ""));
+}
+
+// The roles that occur in this run, as colour swatches under the view.
+function renderLegend() {
+  const roles = new Set();
+  for (const { event } of run.entries) {
+    if (event.type === "State" && event.state?.role != null) roles.add(String(event.state.role));
+  }
+  const item = (cls, text, role) => {
+    const swatch = el("span", `swatch ${cls}`);
+    if (role) swatch.dataset.role = role;
+    return el("span", "item", swatch, text);
+  };
+  $("legend").replaceChildren(
+    ...[...roles].map((r) => item("role", r, r)),
+    item("crashed", "crashed"),
+    item("paused", "paused"),
+    item("msg", "message"),
+    item("drop", "dropped"),
+    item("cut", "cut link"));
+}
+
 // ----- wiring -----
 
 function wire() {
@@ -555,6 +763,11 @@ function wire() {
     if (run?.outcome.kind === "violation") select(run.outcome.event_index);
   });
   $("slider").addEventListener("input", (e) => select(Number(e.target.value)));
+  // Playback and the time timeline: dragging moves the cursor, and with it
+  // the event list, the node table and the cluster view.
+  $("play").addEventListener("click", () => (playing ? pause() : play()));
+  $("speed").addEventListener("change", () => run && renderCursor());
+  $("scrubber").addEventListener("input", (e) => setTime(Number(e.target.value)));
   // A whole number jumps there (clamped to the trace); anything else is
   // undone, so the box always shows the selected entry.
   $("jump").addEventListener("change", (e) => {
