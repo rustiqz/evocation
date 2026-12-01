@@ -243,6 +243,20 @@ Requirements R4.1 and R4.2, design sections 16 and 17.
       existing outputs unchanged on seeds 0..200 plus 453, with and without
       `--swarm`
 
+## Terminal viewer (branch feat/m6-tui)
+Requirement R6.5, design sections 15 and 20.
+- [x] Spec: R6.5 added, the TUI moved out of "Out of scope", design section 20
+- [x] `evocation tui` (seed or file, `--swarm` with a seed): one run through
+      `AppSpec.run`, then stepping over the trace; ratatui and crossterm in
+      `cli/` only
+- [x] Layout: header with a red/green banner, timeline with the cursor, node
+      table rebuilt from the trace, key help line
+- [x] Keys: up/down j/k, PgUp/PgDn, Home/End, v, t (time in ms), q
+- [x] Terminal restored on quit and on panic; exits 2 without a terminal
+- [x] Tests with `TestBackend`: banner for lock-service buggy seed 11, v to
+      the violation, t to a time, "passed" for raft-kv correct seed 1
+- [x] README section "Terminal viewer"
+
 ## Submit (Dec 3) - branch `feat/release`
 - [x] README: what, why, live URL, quickstart, architecture, determinism rules,
       known limitations; the two apps and their variants, the fault model,
