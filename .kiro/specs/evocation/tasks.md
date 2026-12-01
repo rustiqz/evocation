@@ -268,7 +268,7 @@ Requirements R7.x, design section 21. Four branches.
 ## M8: Hunt farm (Dec 1-2)
 Requirements R8.x, design section 22. Droplet `evocation-sfo2-01` ($4), data
 repository `rustiqz/evocation-data` (public, empty). Two branches.
-- [ ] `feat/m8-farm`: `hunt --all --json`; CI publishes the binary to
+- [x] `feat/m8-farm`: `hunt --all --json`; CI publishes the binary to
       `farm-latest`; `ops/install.sh`, `ops/farm.sh`, systemd unit and timer;
       local farm smoke test in `check.sh` (R8.1, R8.2, R8.4)
 - [ ] Deploy (user): install on the droplet, add the deploy key to the data
