@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "evocation": {
+      "command": "cargo",
+      "args": ["run", "--release", "-q", "-p", "evocation-cli", "--", "mcp"],
+      "disabled": false,
+      "autoApprove": ["list_apps", "run", "replay", "hunt", "shrink", "trace_window"]
+    }
+  }
+}

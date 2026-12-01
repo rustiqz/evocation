@@ -271,6 +271,14 @@ Requirements R8.x, design section 22.
 - [ ] `farm.json` published to the data repository; bundled snapshot
 - [ ] Playground panel: totals, age, recent finds, click to replay
 
+## M21: MCP server (Dec 1-2) - branch `feat/m21-mcp`
+Requirements R21.x, design section 33. Built before M9; dropped ahead of M9 if time runs short.
+- [x] `evocation mcp`: stdio JSON-RPC, lifecycle, the six tools (R21.1-R21.4)
+- [x] `cli/tests/mcp.rs` as listed in design section 33
+- [x] `.kiro/settings/mcp.json`; README section "MCP server" (R21.5)
+- [ ] KIRO.md: a real session where Kiro hunts, shrinks and explains a bug
+      through the server (written after use, not before)
+
 ## M9: Real runtime (Dec 2-3)
 Requirements R9.x, design section 23.
 - [ ] `feat/m9-real-lock`: core `host` module, `real/` crate, transport, disk,

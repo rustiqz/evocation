@@ -87,6 +87,29 @@ Keys:
 - **t:** type a time in ms, then Enter, to jump there.
 - **q, Esc or Ctrl-C:** quit.
 
+## MCP server
+
+`evocation mcp` offers the CLI to AI agents (Kiro, Claude and others) through the [Model Context Protocol](https://modelcontextprotocol.io). It speaks JSON-RPC 2.0 on stdin and stdout, one message per line, and opens no network port. It stops when stdin closes.
+
+```sh
+target/release/evocation mcp
+```
+
+Every tool only reads: it runs simulations and may read a scenario file. It writes nothing.
+
+| Tool | Does what | CLI equivalent |
+|---|---|---|
+| `list_apps` | Apps, descriptions and variants | `evocation list` |
+| `run` | Outcome, trace size and hash of one scenario | `evocation run` / `replay` |
+| `replay` | `run`, but only for a `scenario` or `file` | `evocation replay` |
+| `hunt` | Lowest failing seed in `seeds` (at most 100,000 per call) | `evocation hunt` |
+| `shrink` | Faults and ops before and after, and the shrunk scenario as JSON | `evocation shrink` |
+| `trace_window` | Up to 100 entries on each side of an entry or of the violation, plus each node's last state | `evocation tui` |
+
+Each tool takes `app`, an optional `variant` and one source: `seed` (with optional `swarm`), `scenario` (JSON, such as the scenario `shrink` returns) or `file`. A tool returns the same outcome, trace hash, lowest seed and shrink counts as the CLI, and the CLI commands that reproduce its result. A scenario given inline appears in those commands as `scenario.json`. The server keeps nothing between calls: it reruns a trace from its scenario each time.
+
+Kiro picks the server up from `.kiro/settings/mcp.json`, which runs `cargo run --release -q -p evocation-cli -- mcp` from the repository root. Paths in `file` are relative to that root. The tests in `cli/tests/mcp.rs` start the binary, speak to it over its stdin and stdout, and compare its answers with the CLI's output.
+
 ## The two apps
 
 Both apps are built on the same core, in separate folders: `apps/lock-service` and `apps/raft-kv`. Each has variants: versions of the same app with one rule broken, or run in a broken environment. The counts below are failing seeds out of 0..499, from `evocation run` on this build.
