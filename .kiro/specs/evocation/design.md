@@ -862,8 +862,8 @@ Plain JS, no framework, no server, as section 16.
   message, request).
 - **Side by side**: two `run` calls on one scenario; the first entry index
   where the traces differ is marked on both.
-- **Guided tour**: comment steps that start with a time ("1. 0.191 s: ...")
-  become tour stops.
+- **Guided tour**: comment steps that start with a time ("0.191 s: ...", the
+  format the gallery test enforces) become tour stops.
 - **URL**: `#app=A&variant=V&seed=N|file=NAME&swarm=1&t=MICROS`. Opening a URL
   runs it and moves the cursor.
 - **Fault editing**: edits the scenario JSON's fault list in a form, then
@@ -926,8 +926,9 @@ To be refined at the start of M9; fixed points:
   the site.
 
 ## 27. Fault points and coverage (M13)
-- Scenario field `buggify: {"on": bool, "p": f}`; absent means off, so
-  existing scenarios and hashes are unchanged. Draws come from a new rng
+- Scenario field `buggify: {"on": bool, "p_ppm": u32}`: a probability in
+  integer parts per million, as the determinism rules require. Absent means
+  off, so existing scenarios and hashes are unchanged. Draws come from a new rng
   domain. A true draw is traced as `Buggify {node, name}`.
 - `sometimes` names are collected in the run report; `hunt` prints the names
   never seen.

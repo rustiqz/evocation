@@ -155,8 +155,9 @@ Evocation usable by other people; it is not part of the hackathon submission.
 
 ### Fault points and coverage (M13)
 - R13.1 `ctx.buggify(name)`: in a simulation with buggify on, returns true with
-  a seeded probability so the node takes a rare path; otherwise false. It is
-  always false in the real runtime. Off by default.
+  a seeded probability (integer parts per million) so the node takes a rare
+  path; otherwise false. It is always false in the real runtime. Off by
+  default.
 - R13.2 `ctx.sometimes(name, condition)`: records that a situation happened. A
   hunt reports every name that never happened across its seeds.
 
