@@ -15,4 +15,8 @@ lock-service = { path = "../apps/lock-service" }
 raft-kv = { path = "../apps/raft-kv" }
 clap = { version = "4", features = ["derive"] }
 rayon = "1"
+# The terminal viewer (`evocation tui`): ratatui draws, crossterm reads keys.
+# Keep crossterm at the version ratatui uses, so their event types are the same.
+ratatui = "0.30"
+crossterm = "0.29"
 serde_json.workspace = true
