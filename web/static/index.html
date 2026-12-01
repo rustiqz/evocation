@@ -109,16 +109,48 @@
         <label>Entry <input id="jump" inputmode="numeric" size="7"></label>
         <span id="position" class="muted"></span>
       </div>
-      <input id="slider" type="range" min="0" value="0">
+      <input id="slider" type="range" min="0" value="0" aria-label="Entry">
+
+      <div class="row controls">
+        <button id="play" type="button">Play</button>
+        <label>Speed
+          <select id="speed">
+            <option value="1">1x</option>
+            <option value="10">10x</option>
+            <option value="100" selected>100x</option>
+          </select>
+        </label>
+        <span id="clock" class="muted"></span>
+      </div>
+      <!-- The time timeline: one marker per fault and for the violation, above
+           a slider over the run's virtual time. -->
+      <div class="track">
+        <div id="markers" class="markers"></div>
+        <input id="scrubber" type="range" min="0" value="0" step="1" aria-label="Virtual time">
+      </div>
+      <p class="muted hint">1x plays 1 ms of virtual time per second. Markers show the faults
+        and the violation; click one to jump to it.</p>
 
       <div class="columns">
         <div>
-          <h3>Timeline</h3>
+          <h3>Cluster</h3>
+          <svg id="cluster" class="cluster" viewBox="0 0 400 400" role="img"
+            aria-label="The cluster: nodes on a circle, the clients in the middle, messages moving along links"></svg>
+          <p id="in-flight" class="muted"></p>
+          <p id="legend" class="legend"></p>
+        </div>
+        <div>
+          <h3>Events</h3>
           <ol id="timeline" class="events"></ol>
         </div>
+      </div>
+
+      <div class="columns">
         <div>
           <h3>Node state</h3>
           <div id="nodes" class="nodes"></div>
+        </div>
+        <div>
           <h3>Recent messages</h3>
           <ol id="messages" class="events"></ol>
         </div>

@@ -856,8 +856,25 @@ Plain JS, no framework, no server, as section 16.
   crashed and paused from fault events. A message is drawn from its send event
   to its deliver or drop event. Partitions and cut links come from fault
   events up to the cursor.
+- **Model** (`web/static/model.js`, pure, tested with `node --test web/`
+  against CLI trace fixtures in `web/fixtures/`): the cluster at a cursor.
+  Messages pair oldest first per link (from, to), between real endpoints:
+  each client is its own endpoint (the view still draws all clients as one
+  point). `Sent` adds one, and a client's `Invoke` is its request's send.
+  `Duplicated` (no payload in the trace) copies the `Sent` just before it.
+  `Delivered` takes the oldest with its payload. `Dropped` has no payload: a
+  random drop follows its `Sent` and takes the newest. A partition or
+  destination-down drop happens on arrival, and delays and pauses reorder
+  arrivals, so it takes the oldest message whose payload P has more copies in
+  flight than later deliveries need, else the oldest. The need for P on link
+  L after entry i is the maximum, over later entries on L, of (Delivered of P
+  so far) - (Sent, Invoke or Duplicated of P so far), floored at 0. Over every
+  app and variant, seeds 0..59 with and without swarm (1080 traces), every
+  delivery pairs with a message of its own payload.
 - **Playback**: a time cursor over the trace. Speeds are virtual time per real
-  second. Timeline markers come from fault and violation events.
+  second: 1x is 1 ms per second, 10x and 100x are 10 and 100 ms. Timeline
+  markers come from fault and violation events; a dropped message flashes for
+  0.6 real seconds at any speed.
 - **Selection**: one selected event; panes highlight what it names (nodes,
   message, request).
 - **Side by side**: two `run` calls on one scenario; the first entry index
