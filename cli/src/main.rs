@@ -1,5 +1,6 @@
 //! Evocation command line: list apps, run or replay one scenario, hunt for a
-//! failing seed across many threads, and shrink a failure.
+//! failing seed across many threads, and shrink a failure. `evocation mcp`
+//! offers the same commands to AI agents (see `mcp.rs`).
 //!
 //! This is the only crate that touches files and threads. Each simulation still
 //! runs on a single thread; `hunt` only runs many independent simulations side
@@ -14,6 +15,7 @@
 // `println!` and friends panic on write errors; output goes through `Out`.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod mcp;
 mod tui;
 
 use clap::{Args, Parser, Subcommand};
@@ -106,6 +108,12 @@ enum Command {
         #[arg(long, conflicts_with = "file")]
         swarm: bool,
     },
+    /// Serve the commands to AI agents over MCP (Model Context Protocol).
+    ///
+    /// JSON-RPC 2.0 on stdin and stdout, one message per line; no network.
+    /// Tools: list_apps, run, replay, hunt, shrink and trace_window, with the
+    /// same results as the commands above. Ends at the end of stdin.
+    Mcp,
 }
 
 /// Which app, and which version of it.
@@ -286,6 +294,7 @@ fn execute(command: Command, out: &mut Out) -> Result<Exit, String> {
             };
             shrink_command(out, &app, &variant, &scenario, out_path.as_deref())
         }
+        Command::Mcp => mcp::serve(io::stdin().lock(), io::stdout()),
         Command::Tui {
             target,
             source,
@@ -382,13 +391,7 @@ fn hunt_command(
     jobs: Option<u16>,
     swarm: bool,
 ) -> Result<Exit, String> {
-    let mut pool = rayon::ThreadPoolBuilder::new();
-    if let Some(jobs) = jobs {
-        pool = pool.num_threads(jobs.into());
-    }
-    let pool = pool
-        .build()
-        .map_err(|e| format!("cannot start threads: {e}"))?;
+    let pool = thread_pool(jobs)?;
     let mode = if swarm { ", swarm" } else { "" };
     say!(
         out,
@@ -398,9 +401,7 @@ fn hunt_command(
         seeds.end,
         pool.current_num_threads()
     );
-    // `check` skips copying and hashing the trace: hunting only needs outcomes.
-    let check = |seed| (app.check)(variant, &generate(app, variant, seed, swarm)?);
-    match pool.install(|| hunt(seeds.clone(), check))? {
+    match hunt_app(&pool, app, variant, seeds.clone(), swarm)? {
         None => {
             say!(out, "no failure in seeds {}..{}", seeds.start, seeds.end);
             Ok(Exit::Clean)
@@ -408,19 +409,63 @@ fn hunt_command(
         Some((seed, outcome)) => {
             say!(out, "lowest failing seed: {seed}");
             say!(out, "outcome: {}", describe(&outcome));
-            // The hints must rebuild the same scenario, so they keep --swarm.
-            let swarm = if swarm { " --swarm" } else { "" };
-            let args = format!(
-                "--app {} --variant {variant} --seed {seed}{swarm}",
-                app.name
-            );
-            say!(out, "replay:  evocation run {args}");
-            // Only a violation can be shrunk; an event limit cannot.
-            if matches!(outcome, Outcome::Violation { .. }) {
-                say!(out, "shrink:  evocation shrink {args} --out min.json");
+            let hints = hunt_hints(app, variant, seed, swarm, &outcome);
+            say!(out, "replay:  {}", hints.replay);
+            if let Some(shrink) = hints.shrink {
+                say!(out, "shrink:  {shrink}");
             }
             Ok(Exit::Failed)
         }
+    }
+}
+
+/// A thread pool for `hunt`: `jobs` threads, or one per CPU.
+fn thread_pool(jobs: Option<u16>) -> Result<rayon::ThreadPool, String> {
+    let mut pool = rayon::ThreadPoolBuilder::new();
+    if let Some(jobs) = jobs {
+        pool = pool.num_threads(jobs.into());
+    }
+    pool.build()
+        .map_err(|e| format!("cannot start threads: {e}"))
+}
+
+/// Hunt an app's seeds on `pool`: the lowest failing seed and its outcome.
+fn hunt_app(
+    pool: &rayon::ThreadPool,
+    app: &AppSpec,
+    variant: &str,
+    seeds: Range<u64>,
+    swarm: bool,
+) -> Result<Option<(u64, Outcome)>, String> {
+    // `check` skips copying and hashing the trace: hunting only needs outcomes.
+    let check = |seed| (app.check)(variant, &generate(app, variant, seed, swarm)?);
+    pool.install(|| hunt(seeds, check))
+}
+
+/// The commands `hunt` suggests for a failing seed.
+struct HuntHints {
+    replay: String,
+    /// Only a violation can be shrunk; an event limit cannot.
+    shrink: Option<String>,
+}
+
+fn hunt_hints(
+    app: &AppSpec,
+    variant: &str,
+    seed: u64,
+    swarm: bool,
+    outcome: &Outcome,
+) -> HuntHints {
+    // The hints must rebuild the same scenario, so they keep --swarm.
+    let swarm = if swarm { " --swarm" } else { "" };
+    let args = format!(
+        "--app {} --variant {variant} --seed {seed}{swarm}",
+        app.name
+    );
+    HuntHints {
+        replay: format!("evocation run {args}"),
+        shrink: matches!(outcome, Outcome::Violation { .. })
+            .then(|| format!("evocation shrink {args} --out min.json")),
     }
 }
 
@@ -449,13 +494,17 @@ fn shrink_command(
     scenario: &str,
     out_path: Option<&Path>,
 ) -> Result<Exit, String> {
-    let big = Size::of(scenario)?;
-    let before = (app.check)(variant, scenario)?;
-    say!(out, "{} ({variant})", app.name);
-    say!(out, "input:    {}", describe(&before));
-    let small = (app.shrink)(variant, scenario)?;
-    let after = (app.check)(variant, &small)?;
-    let little = Size::of(&small)?;
+    let Shrunk {
+        after,
+        big,
+        little,
+        small,
+        ..
+    } = shrink_scenario(app, variant, scenario, |before| {
+        // Printed before shrinking starts, so it shows even if shrinking fails.
+        say!(out, "{} ({variant})", app.name);
+        say!(out, "input:    {}", describe(before));
+    })?;
     say!(out, "shrunk:   {}", describe(&after));
     say!(out, "faults:   {} -> {}", big.faults, little.faults);
     say!(out, "ops:      {} -> {}", big.ops, little.ops);
@@ -472,6 +521,38 @@ fn shrink_command(
     }
     // The shrunk scenario fails by construction: report it like `run` would.
     Ok(exit_for(&after))
+}
+
+/// A shrink's result: the outcomes and sizes before and after, and the
+/// shrunk scenario's JSON.
+struct Shrunk {
+    before: Outcome,
+    after: Outcome,
+    big: Size,
+    little: Size,
+    small: String,
+}
+
+/// `on_input` sees the input's outcome before shrinking starts.
+fn shrink_scenario(
+    app: &AppSpec,
+    variant: &str,
+    scenario: &str,
+    on_input: impl FnOnce(&Outcome),
+) -> Result<Shrunk, String> {
+    let big = Size::of(scenario)?;
+    let before = (app.check)(variant, scenario)?;
+    on_input(&before);
+    let small = (app.shrink)(variant, scenario)?;
+    let after = (app.check)(variant, &small)?;
+    let little = Size::of(&small)?;
+    Ok(Shrunk {
+        before,
+        after,
+        big,
+        little,
+        small,
+    })
 }
 
 /// What the shrink summary shows of a scenario. The CLI does not know the
