@@ -418,7 +418,9 @@ panics.
   its outcome and scenario, as the CLI does, or `null`. A seed that errors ends
   the hunt with that error. `count` is 1 to 10,000 per call.
 - `run(app, variant, source)` and `shrink(app, variant, source)`: `source` is a
-  seed (decimal digits) or a scenario (JSON object). `run` returns the outcome,
+  seed (decimal digits) or a scenario (JSON object). Since M8, `hunt`, `run`
+  and `shrink` take a last argument `swarm` (section 21): a seed then builds
+  its swarm-mode scenario, and `swarm` with a scenario is an error. `run` returns the outcome,
   the trace hash, the trace entries and the scenario. `shrink` returns the
   shrunk scenario and the faults and deadline before and after.
 
@@ -886,8 +888,14 @@ Plain JS, no framework, no server, as section 16.
   runs it and moves the cursor.
 - **Fault editing**: edits the scenario JSON's fault list in a form, then
   `run`s again; the divergence mark as in side by side.
-- **Swarm**: `hunt` and `run` take a swarm flag; `compare.mjs` compares swarm
-  outputs too.
+- **Swarm**: `hunt`, `run` and `shrink` take a swarm flag (a "Swarm mode"
+  checkbox in the App panel; the CLI lines shown gain `--swarm`).
+  `compare.mjs` compares swarm outputs too: every app and variant on swarm
+  seeds 0..50, plus one pinned failing swarm seed per variant that fails in
+  swarm mode (lock-service buggy 103, raft-kv stale-reads 131, amnesia 73,
+  lying-fsync 161, rollback 55; the lowest failing seed from 50 up),
+  which must still fail, and the shrunk swarm scenario of lock-service buggy
+  seed 14.
 
 ## 22. Hunt farm (M8)
 Two PRs: `feat/m8-farm` (CLI, CI, droplet scripts, publishing) and
@@ -996,6 +1004,19 @@ Two PRs: `feat/m8-farm` (CLI, CI, droplet scripts, publishing) and
   ("updated 12 min ago"), seeds searched and failures per app and variant,
   and recent finds; clicking a find runs that seed in swarm mode. This PR
   also adds the swarm flag to the playground's `hunt` and `run` (R7.9).
+  As built:
+  - `web/static/farm.js` (no DOM; tested by `web/farm.test.mjs`) loads and
+    checks the data. Any failure of the live fetch (timeout, network or HTTP
+    error, not JSON, wrong shape) falls back to the snapshot, and the panel
+    says why. If the snapshot fails too, the panel says the data is
+    unavailable. The fetch runs alongside the wasm and nothing waits for it.
+  - The panel shows the totals, a table per app and variant (seeds,
+    failures, by invariant), and the newest find of each variant, newest
+    first. A find whose app or variant this build does not know is shown
+    but not clickable. All its text is set with `textContent`.
+  - `farm-snapshot.json` is a copy of a real published `farm.json`. A test
+    replays each variant's newest find in it with `evocation run --swarm`
+    and checks it fails the stated invariant.
 - **Security**: SSH key login only, no inbound ports but SSH, unattended
   upgrades; the deploy key can write only the data repository. `install.sh`
   does not change the SSH or firewall settings; it warns if SSH accepts

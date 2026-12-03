@@ -29,8 +29,12 @@
       <div class="row">
         <label>App <select id="app"></select></label>
         <label>Variant <select id="variant"></select></label>
+        <label title="The seed also picks the fault kinds and count, as --swarm in the CLI">
+          <input id="swarm" type="checkbox"> Swarm mode</label>
       </div>
       <p id="app-description" class="muted"></p>
+      <p class="muted">Swarm mode applies to Hunt, Run and Shrink. A seed is a
+        different scenario with it than without, as with <code>--swarm</code> in the CLI.</p>
     </section>
 
     <section id="scenario-panel" class="panel">
@@ -49,6 +53,25 @@
         <p id="story-expected"></p>
         <ol id="story" class="story"></ol>
         <p class="muted">CLI: <code id="story-cli"></code></p>
+      </div>
+    </section>
+
+    <section id="farm-panel" class="panel">
+      <h2>Hunt farm</h2>
+      <p class="muted">
+        A small server hunts every app and variant in swarm mode around the
+        clock and publishes what it finds. Click a find to replay it here.
+      </p>
+      <p id="farm-status" class="muted">Loading the farm's results...</p>
+      <div id="farm-body" hidden>
+        <div class="table-wrap">
+          <table class="farm">
+            <thead><tr><th>App</th><th>Variant</th><th>Seeds</th><th>Failures</th><th>By invariant</th></tr></thead>
+            <tbody id="farm-table"></tbody>
+          </table>
+        </div>
+        <h3>Newest find of each variant</h3>
+        <ol id="farm-finds" class="finds"></ol>
       </div>
     </section>
 
