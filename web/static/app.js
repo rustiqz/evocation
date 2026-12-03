@@ -7,6 +7,7 @@
 // - All text is set with textContent, never innerHTML.
 
 import { age, loadFarm, recentFinds } from "./farm.js";
+import { KINDS, changeKind, faultsJson, firstDifference, newRow, toRow } from "./faults.js";
 import { formatLink, parseLink } from "./link.js";
 import { buildModel, clusterAt, indexAt, involved } from "./model.js";
 import { entryForStop, storySteps } from "./tour.js";
@@ -27,13 +28,28 @@ function startWorker() {
     if (data.progress) return job.onProgress?.(data.progress);
     pending.delete(data.id);
     const reply = JSON.parse(data.reply);
+    // A call that threw (a wasm trap: a panic, or out of memory) leaves the
+    // wasm instance unsafe to use again: start over with a fresh worker.
+    if (data.fatal) return dropWorker(new Error(`${reply.error}. The simulator stopped; the next action starts a new one`), job);
     if ("error" in reply) job.reject(new Error(reply.error));
     else job.resolve(reply.ok);
   };
+  // The worker itself died (it could not load, or an error escaped it).
   worker.onerror = (e) => {
     e.preventDefault();
-    failAll(new Error(`the worker failed: ${e.message || "could not load"}`));
+    dropWorker(new Error(`the simulator failed (${e.message || "it could not load"}); the next action starts a new one`));
   };
+}
+
+// Drop a broken worker and fail every job it had (`job` too, if its reply
+// already left `pending`). The next call starts a fresh worker, as Stop
+// does. Not at once: a worker that cannot even load would fail again
+// straight away, over and over.
+function dropWorker(error, job = null) {
+  worker.terminate();
+  worker = null;
+  job?.reject(error);
+  failAll(error);
 }
 
 // Rejection reason for jobs cut short by Stop: not an error to show.
@@ -49,13 +65,14 @@ function call(op, args, onProgress) {
   return new Promise((resolve, reject) => {
     const id = nextId++;
     pending.set(id, { resolve, reject, onProgress });
+    if (!worker) startWorker(); // the last one broke (see dropWorker)
     worker.postMessage({ id, op, args });
   });
 }
 
 // Stop whatever runs: a worker cannot be interrupted, so replace it.
 function stopWorker() {
-  worker.terminate();
+  worker?.terminate();
   failAll(new Stopped("stopped"));
   startWorker();
 }
@@ -294,6 +311,7 @@ function clearResults() {
   pause();
   clearStory();
   shownLink = null;
+  clearEditor();
   $("shrink-panel").hidden = true;
   $("run-panel").hidden = true;
   setText("hunt-status", "Checks seeds in order and stops at the lowest failing one.");
@@ -304,10 +322,12 @@ function clearResults() {
 
 // ----- busy state: one job at a time -----
 
-const ACTIONS = ["hunt", "run", "shrink", "replay-shrunk", "app", "variant", "scenario", "swarm"];
+const ACTIONS = ["hunt", "run", "shrink", "replay-shrunk", "app", "variant", "scenario", "swarm",
+  "edit-run", "edit-reset", "edit-add"];
 
 function setBusy(busy) {
   for (const id of ACTIONS) $(id).disabled = busy;
+  $("edit-shrink").disabled = busy || !edited; // nothing to shrink before an edit runs
   for (const button of $("farm-finds").querySelectorAll("button")) button.disabled = busy;
   $("stop").disabled = !busy;
 }
@@ -376,12 +396,14 @@ async function doHunt() {
 
 // ----- run -----
 
-// The run on show. `index` is the selected entry and `time` the cursor's
+// The run on show: what `run` returned plus its `app`, `variant` and the
+// view state. `index` is the selected entry and `time` the cursor's
 // virtual time in microseconds: the entry's own time after a click, anything
 // between two entries during playback. `model` is model.js's view of it,
 // `focus` what the selected entry involves (model.js `involved`) and `view`
-// the cluster as last drawn.
-let run = null; // { entries, outcome, summary, index, time, model, focus, view }
+// the cluster as last drawn. `diverge` is the entry where it first differs
+// from the run it was edited from (null if it was not, or is the same).
+let run = null; // { app, variant, scenario, entries, outcome, summary, index, time, model, focus, view, diverge }
 
 async function doRun() {
   const { app, variant, swarm } = target();
@@ -396,15 +418,24 @@ async function doRun() {
 // is), for an explicit app and variant, and show it in the timeline. `swarm`
 // is for seeds only. Any other run than a gallery scenario's takes the story
 // off the page. `link` is what a shareable link needs to rebuild the run
-// (`{ seed, swarm }` or `{ file }`); without it (a shrunk scenario) the URL
-// keeps only the app, variant and swarm flag.
-async function runSource({ app, variant }, source, label, cli, { fromGallery = false, swarm = false, link = null } = {}) {
+// (`{ seed, swarm }` or `{ file }`); without it (a shrunk or edited
+// scenario) the URL keeps only the app, variant and swarm flag. `previous`
+// is the trace of the run an edited scenario came from: the new run lands
+// on the first entry where they differ, and that entry is marked.
+async function runSource({ app, variant }, source, label, cli,
+  { fromGallery = false, swarm = false, link = null, previous = null } = {}) {
   if (!fromGallery) clearStory();
   status("seed-status", `running ${label}...`, true);
   const result = await call("run", [app, variant, source, swarm]);
   status("seed-status", "");
   pause();
-  run = { ...result, index: 0, time: 0, model: buildModel(result.entries, result.summary.nodes), focus: null, view: null };
+  const last = result.entries.length - 1;
+  const differs = previous === null ? null : firstDifference(previous, result.entries);
+  run = {
+    ...result, app, variant, index: 0, time: 0, focus: null, view: null,
+    model: buildModel(result.entries, result.summary.nodes),
+    diverge: differs === null ? null : Math.min(differs, last),
+  };
   shownLink = link && { app, variant, swarm: false, seed: null, file: null, ...link };
   const violation = result.outcome.kind === "violation";
   setText("run-title", `${app} (${variant}), ${label}: ${result.summary.nodes} nodes, ` +
@@ -414,46 +445,69 @@ async function runSource({ app, variant }, source, label, cli, { fromGallery = f
   setText("run-hash", result.trace_hash);
   setText("run-count", String(result.entries.length));
   setText("run-cli", cli);
+  renderDivergence(previous, differs);
   $("to-violation").disabled = !violation;
   $("slider").max = String(Math.max(0, result.entries.length - 1));
   $("scrubber").max = String(endTime());
   renderMarkers();
   renderLegend();
   $("run-panel").hidden = false;
-  // Land on the failure: that is what there is to see.
-  select(violation ? result.outcome.event_index : 0);
+  // Land on the first difference after an edit, else on the failure: that
+  // is what there is to see.
+  select(run.diverge ?? (violation ? result.outcome.event_index : 0));
+  fillEditor();
   renderTour();
   writeLink();
 }
 
 // ----- shrink -----
 
-// The last shrink result: { app, variant, seed, swarm, scenario }. It keeps
-// its own app, variant, seed and swarm flag, so its labels and replay never depend on what the
-// inputs show now. `scenario` is an opaque string.
+// The last shrink result: { app, variant, seed, swarm, label, cliArgs,
+// scenario }. It keeps its own app, variant, source and label, so its labels
+// and replay never depend on what the inputs show now. `seed` is null for an
+// edited scenario. `scenario` is an opaque string.
 let shrunk = null;
 
 function clearShrink() {
   shrunk = null;
   $("shrink-panel").hidden = true;
-  const link = $("download-shrunk");
+  setDownload($("download-shrunk"), null);
+}
+
+// Point a download link at a scenario string (exactly as Rust wrote it, so
+// the CLI can replay it), or at nothing.
+function setDownload(link, scenario) {
   if (link.href.startsWith("blob:")) URL.revokeObjectURL(link.href);
-  link.removeAttribute("href");
+  if (scenario === null) link.removeAttribute("href");
+  else link.href = URL.createObjectURL(new Blob([scenario + "\n"], { type: "application/json" }));
 }
 
 async function doShrink() {
   const { app, variant, swarm } = target();
   const seed = $("seed").value.trim();
+  await shrinkSource({ app, variant, seed, swarm, source: seed, label: seedLabel(seed, swarm),
+    cliArgs: seedArgs(app, variant, seed, swarm) });
+}
+
+// Shrink the last valid edited scenario.
+async function doShrinkEdited() {
+  if (!edited) return;
+  const { app, variant, scenario } = edited;
+  await shrinkSource({ app, variant, seed: null, swarm: false, source: scenario, label: "edited scenario",
+    cliArgs: `--app ${app} --variant ${variant} --file edited.json` });
+}
+
+async function shrinkSource({ app, variant, seed, swarm, source, label, cliArgs }) {
   clearShrink(); // never leave an older result up, even if this one fails
-  status("seed-status", `shrinking ${seedLabel(seed, swarm)}...`, true);
+  status("seed-status", `shrinking ${label}...`, true);
   const began = performance.now();
-  const result = await call("shrink", [app, variant, seed, swarm]);
+  const result = await call("shrink", [app, variant, source, swarm]);
   const took = ((performance.now() - began) / 1000).toFixed(1);
   status("seed-status", "");
-  shrunk = { app, variant, seed, swarm, scenario: result.scenario };
+  shrunk = { app, variant, seed, swarm, label, cliArgs, scenario: result.scenario };
 
   const { before, after } = result;
-  setText("shrink-summary", `${seedLabel(seed, swarm)} shrunk in ${took} s: ` +
+  setText("shrink-summary", `${label} shrunk in ${took} s: ` +
     `faults ${before.faults.length} -> ${after.faults.length}, ` +
     `deadline ${seconds(before.deadline)} -> ${seconds(after.deadline)}. ` +
     `Still fails: ${describeOutcome(result.outcome_after)}`);
@@ -463,18 +517,125 @@ async function doShrink() {
   $("faults-before").replaceChildren(...list(before.faults));
   $("faults-after").replaceChildren(...list(after.faults));
 
-  // The download is the exact string from Rust, so the CLI can replay it.
-  const link = $("download-shrunk");
-  link.href = URL.createObjectURL(new Blob([shrunk.scenario + "\n"], { type: "application/json" }));
-  setText("shrink-cli", `evocation shrink ${seedArgs(app, variant, seed, swarm)}`);
+  setDownload($("download-shrunk"), shrunk.scenario);
+  setText("shrink-cli", `evocation shrink ${cliArgs}`);
   $("shrink-panel").hidden = false;
+  $("shrink-panel").scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
 async function doReplayShrunk() {
   if (!shrunk) return;
-  const { app, variant, seed, swarm, scenario } = shrunk;
-  await runSource({ app, variant }, scenario, `shrunk scenario of ${seedLabel(seed, swarm)}`,
+  const { app, variant, label, scenario } = shrunk;
+  await runSource({ app, variant }, scenario, `shrunk scenario of ${label}`,
     `evocation replay --app ${app} --variant ${variant} --file min.json`);
+}
+
+// ----- fault editing (R7.8, design 21) -----
+
+// The form's rows (faults.js), filled from the run on show after every run.
+let rows = [];
+// The last valid edited scenario: { app, variant, scenario }. A rejected
+// edit leaves it, and the run on show, as they were.
+let edited = null;
+
+function clearEditor() {
+  rows = [];
+  edited = null;
+  setDownload($("download-edited"), null);
+  $("edit-panel").hidden = true;
+  $("edit-shrink").disabled = true;
+  setText("edit-status", "");
+}
+
+// Start the form over from the run on show's faults. Its status line was
+// about the run before.
+function fillEditor() {
+  setText("edit-status", "");
+  try {
+    rows = run.summary.faults.map(toRow);
+  } catch (e) {
+    rows = [];
+    showError(e);
+  }
+  setText("edit-base", `${run.app} (${run.variant}): ${rows.length} faults, ` +
+    `nodes 0 to ${run.summary.nodes - 1}, deadline ${seconds(run.summary.deadline)}. ` +
+    "Times and durations are in microseconds of virtual time.");
+  renderEditor();
+  $("edit-panel").hidden = false;
+}
+
+// One form row per fault: time, kind, one box per field, Remove. The boxes
+// stay usable during a job: a running edit already took its copy of them.
+function renderEditor() {
+  const input = (label, value, onInput, size = 9) => {
+    const box = el("input");
+    box.value = value;
+    box.size = size;
+    box.inputMode = "numeric";
+    box.addEventListener("input", () => onInput(box.value));
+    return el("label", null, `${label} `, box);
+  };
+  $("edit-faults").replaceChildren(...rows.map((row, i) => {
+    const kind = el("select");
+    for (const k of Object.keys(KINDS)) kind.append(el("option", null, k));
+    kind.value = row.kind;
+    kind.addEventListener("change", () => {
+      rows[i] = changeKind(rows[i], kind.value);
+      renderEditor();
+    });
+    const remove = el("button", null, "Remove");
+    remove.type = "button";
+    remove.addEventListener("click", () => {
+      rows.splice(i, 1);
+      renderEditor();
+    });
+    const fields = KINDS[row.kind].map(({ name, type }) =>
+      input(name, row.fields[name], (v) => { row.fields[name] = v; }, type === "nodes" ? 12 : 9));
+    return el("li", "row", input("at", row.at, (v) => { row.at = v; }, 10), kind, ...fields, remove);
+  }));
+  if (rows.length === 0) $("edit-faults").replaceChildren(el("li", "muted", "no faults"));
+}
+
+function addFault() {
+  if (!run) return;
+  rows.push(newRow($("edit-kind").value, Math.floor(run.time)));
+  renderEditor();
+}
+
+// Check the edit in Rust (edit_faults), then run it. If Rust rejects it,
+// the error shows and nothing else changes: the run on show, the last valid
+// edited scenario and the form (so the mistake can be fixed) all stay.
+async function doRunEdited() {
+  const base = run;
+  if (!base) return;
+  status("edit-status", "checking the edit...", true);
+  const result = await call("edit_faults", [base.scenario, faultsJson(rows)]);
+  const { app, variant } = base;
+  await runSource({ app, variant }, result.scenario, "edited scenario",
+    `evocation replay --app ${app} --variant ${variant} --file edited.json`, { previous: base.entries });
+  edited = { app, variant, scenario: result.scenario };
+  setDownload($("download-edited"), edited.scenario);
+  const where = run.diverge === null ? "the trace is the same as before"
+    : `the run first differs at entry ${run.diverge} (${seconds(run.entries[run.diverge].time)})`;
+  status("edit-status", `ran the edited scenario (${result.summary.faults.length} faults): ${where}.`);
+}
+
+// The line under the run's title that says where an edited run first
+// differs from the one before it.
+function renderDivergence(previous, differs) {
+  const line = $("run-diverge");
+  line.hidden = previous === null;
+  $("to-diverge").disabled = run.diverge === null;
+  if (previous === null) return;
+  if (differs === null) {
+    setText("diverge-text", "Same trace as the run before the edit.");
+  } else if (differs >= run.entries.length) {
+    setText("diverge-text", `This run ends at entry ${run.entries.length - 1}; ` +
+      `the run before the edit went on to entry ${previous.length - 1}.`);
+  } else {
+    setText("diverge-text", `First differs from the run before the edit at entry ${differs}, ` +
+      `${seconds(run.entries[differs].time)} (marked).`);
+  }
 }
 
 // ----- timeline -----
@@ -518,6 +679,7 @@ function endTime() {
 // request (its send and arrival, or its Invoke and Return) are marked.
 function entryRow(i, entry, extraClass) {
   if (run.focus.related.includes(i)) extraClass = `${extraClass} related`.trim();
+  if (i === run.diverge) extraClass = `${extraClass} diverge`.trim();
   const row = el("li", extraClass,
     el("span", "index", `#${i}`),
     el("span", "time", seconds(entry.time)),
@@ -670,6 +832,18 @@ function renderMarkers() {
     marker.addEventListener("click", () => select(index));
     return marker;
   }));
+  // After an edit: where the new run first differs from the old one.
+  if (run.diverge !== null) {
+    const { time } = run.entries[run.diverge];
+    const label = `${seconds(time)}: first difference from the run before the edit`;
+    const marker = el("button", "marker diverge");
+    marker.type = "button";
+    marker.title = label;
+    marker.setAttribute("aria-label", label);
+    marker.style.left = `${(time / end) * 100}%`;
+    marker.addEventListener("click", () => select(run.diverge));
+    $("markers").append(marker);
+  }
 }
 
 // ----- cluster view -----
@@ -982,6 +1156,15 @@ function wire() {
   $("run").addEventListener("click", () => job(doRun, "seed-status"));
   $("shrink").addEventListener("click", () => job(doShrink, "seed-status"));
   $("replay-shrunk").addEventListener("click", () => job(doReplayShrunk, "seed-status"));
+  $("edit-kind").replaceChildren(...Object.keys(KINDS).map((k) => el("option", null, k)));
+  $("edit-add").addEventListener("click", addFault);
+  $("edit-reset").addEventListener("click", () => {
+    if (run) fillEditor();
+    setText("edit-status", "");
+  });
+  $("edit-run").addEventListener("click", () => job(doRunEdited, "edit-status"));
+  $("edit-shrink").addEventListener("click", () => job(doShrinkEdited, "seed-status"));
+  $("to-diverge").addEventListener("click", () => run?.diverge != null && select(run.diverge));
   // The running job's status lines then say "stopped" (see `job`).
   $("stop").addEventListener("click", stopWorker);
 

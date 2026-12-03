@@ -2,19 +2,21 @@
 // hunt or shrink never freezes the page. The page stops a job by terminating
 // this worker and starting a fresh one.
 //
-// Messages in:  { id, op: "list_apps" | "list_scenarios" | "run" | "shrink", args: [...] }
+// Messages in:  { id, op: "list_apps" | "list_scenarios" | "run" | "shrink" | "edit_faults", args: [...] }
 //               { id, op: "hunt", args: { app, variant, start, count, swarm } }
-// `run` and `shrink` take [app, variant, source, swarm].
+// `run` and `shrink` take [app, variant, source, swarm]; `edit_faults`
+// takes [scenario, faults].
 // Messages out: { id, progress: { checked, next } }   (hunt only)
 //               { id, reply }   reply is the wrapper's JSON text, unparsed
+//               { id, reply, fatal: true }   the call threw; replace the worker
 
-import init, { list_apps, list_scenarios, run, shrink, hunt } from "./pkg/evocation_web.js";
+import init, { list_apps, list_scenarios, run, shrink, hunt, edit_faults } from "./pkg/evocation_web.js";
 
 // Seeds per wrapper call while hunting: small enough for frequent progress.
 const CHUNK = 25;
 
 const ready = init();
-const simple = { list_apps, list_scenarios, run, shrink };
+const simple = { list_apps, list_scenarios, run, shrink, edit_faults };
 
 self.onmessage = async ({ data: { id, op, args } }) => {
   try {
@@ -25,8 +27,11 @@ self.onmessage = async ({ data: { id, op, args } }) => {
       self.postMessage({ id, reply: simple[op](...args) });
     }
   } catch (e) {
-    // A failed load, or a bug: report it as the wrapper would.
-    self.postMessage({ id, reply: JSON.stringify({ error: String(e) }) });
+    // The wrapper never throws: this is a failed load, a wasm trap (a panic
+    // or out of memory) or a bug. Report it as the wrapper would, marked
+    // fatal: after a trap the wasm instance must not be used again, so the
+    // page replaces this worker.
+    self.postMessage({ id, reply: JSON.stringify({ error: String(e) }), fatal: true });
   }
 };
 
