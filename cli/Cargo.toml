@@ -13,6 +13,8 @@ path = "src/main.rs"
 evocation-core.workspace = true
 lock-service = { path = "../apps/lock-service" }
 raft-kv = { path = "../apps/raft-kv" }
+# `evocation real`: the app on a real cluster (native only).
+evocation-real = { path = "../real" }
 clap = { version = "4", features = ["derive"] }
 rayon = "1"
 # The terminal viewer (`evocation tui`): ratatui draws, crossterm reads keys.
