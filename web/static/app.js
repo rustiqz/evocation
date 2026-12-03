@@ -7,6 +7,7 @@
 // - All text is set with textContent, never innerHTML.
 
 import { age, loadFarm, recentFinds } from "./farm.js";
+import { alignedIndex, compareRuns } from "./compare.js";
 import { KINDS, changeKind, faultsJson, firstDifference, newRow, toRow } from "./faults.js";
 import { formatLink, parseLink } from "./link.js";
 import { buildModel, clusterAt, indexAt, involved } from "./model.js";
@@ -323,11 +324,12 @@ function clearResults() {
 // ----- busy state: one job at a time -----
 
 const ACTIONS = ["hunt", "run", "shrink", "replay-shrunk", "app", "variant", "scenario", "swarm",
-  "edit-run", "edit-reset", "edit-add"];
+  "edit-run", "edit-reset", "edit-add", "side-variant"];
 
 function setBusy(busy) {
   for (const id of ACTIONS) $(id).disabled = busy;
   $("edit-shrink").disabled = busy || !edited; // nothing to shrink before an edit runs
+  $("side-run").disabled = busy || $("side-variant").options.length === 0; // no other variant
   for (const button of $("farm-finds").querySelectorAll("button")) button.disabled = busy;
   $("stop").disabled = !busy;
 }
@@ -403,7 +405,8 @@ async function doHunt() {
 // `focus` what the selected entry involves (model.js `involved`) and `view`
 // the cluster as last drawn. `diverge` is the entry where it first differs
 // from the run it was edited from (null if it was not, or is the same).
-let run = null; // { app, variant, scenario, entries, outcome, summary, index, time, model, focus, view, diverge }
+// `side` is the same scenario on another variant (see Side by side), or null.
+let run = null; // { app, variant, scenario, entries, outcome, summary, index, time, model, focus, view, diverge, side }
 
 async function doRun() {
   const { app, variant, swarm } = target();
@@ -435,6 +438,7 @@ async function runSource({ app, variant }, source, label, cli,
     ...result, app, variant, index: 0, time: 0, focus: null, view: null,
     model: buildModel(result.entries, result.summary.nodes),
     diverge: differs === null ? null : Math.min(differs, last),
+    side: null,
   };
   shownLink = link && { app, variant, swarm: false, seed: null, file: null, ...link };
   const violation = result.outcome.kind === "violation";
@@ -446,6 +450,7 @@ async function runSource({ app, variant }, source, label, cli,
   setText("run-count", String(result.entries.length));
   setText("run-cli", cli);
   renderDivergence(previous, differs);
+  fillSide();
   $("to-violation").disabled = !violation;
   $("slider").max = String(Math.max(0, result.entries.length - 1));
   $("scrubber").max = String(endTime());
@@ -680,6 +685,7 @@ function endTime() {
 function entryRow(i, entry, extraClass) {
   if (run.focus.related.includes(i)) extraClass = `${extraClass} related`.trim();
   if (i === run.diverge) extraClass = `${extraClass} diverge`.trim();
+  if (i === run.side?.markA) extraClass = `${extraClass} side-diff`.trim();
   const row = el("li", extraClass,
     el("span", "index", `#${i}`),
     el("span", "time", seconds(entry.time)),
@@ -715,6 +721,7 @@ function renderTimeline() {
 
   renderNodes();
   renderMessages();
+  renderSide();
   renderCursor();
 }
 
@@ -844,6 +851,106 @@ function renderMarkers() {
     marker.addEventListener("click", () => select(run.diverge));
     $("markers").append(marker);
   }
+  // Side by side: where the other variant's run first differs.
+  if (run.side?.markA != null) {
+    const { time } = run.entries[run.side.markA];
+    const label = `${seconds(time)}: first difference from ${run.side.variant}`;
+    const marker = el("button", "marker side-diff");
+    marker.type = "button";
+    marker.title = label;
+    marker.setAttribute("aria-label", label);
+    marker.style.left = `${(time / end) * 100}%`;
+    marker.addEventListener("click", () => select(run.side.markA));
+    $("markers").append(marker);
+  }
+}
+
+// ----- side by side (R7.4, design 21) -----
+
+// How many entries each side-by-side window shows on each side of its own.
+const SIDE_WINDOW = 12;
+
+// After every run: the variants it can be compared with, and no comparison.
+function fillSide() {
+  const others = apps.find((a) => a.name === run.app)?.variants.filter((v) => v !== run.variant) ?? [];
+  fillSelect($("side-variant"), others);
+  $("side-run").disabled = others.length === 0;
+  setText("side-status", others.length === 0 ? "this app has no other variant" : "");
+  setDownload($("download-side"), null);
+  $("side-body").hidden = true;
+}
+
+// Run the scenario on show on the chosen variant and compare the traces.
+// The scenario string goes back to Rust as it came, so seeds, gallery files,
+// shrunk and edited scenarios all compare the same way.
+async function doSide() {
+  const base = run;
+  const variant = $("side-variant").value;
+  if (!base || !variant) return;
+  status("side-status", `running the same scenario on ${variant}...`, true);
+  const result = await call("run", [base.app, variant, base.scenario, false]);
+  status("side-status", "");
+  pause();
+  const compared = compareRuns(base.entries, result.entries);
+  base.side = { variant, entries: result.entries, outcome: result.outcome, hash: result.trace_hash, ...compared };
+  setText("side-a-title", `${base.variant} (on show): ${base.entries.length} entries, hash ${base.trace_hash}`);
+  setText("side-a-outcome", describeOutcome(base.outcome));
+  $("side-a-outcome").className = base.outcome.kind === "violation" ? "violation-text" : "";
+  setText("side-b-title", `${variant}: ${result.entries.length} entries, hash ${result.trace_hash}`);
+  setText("side-b-outcome", describeOutcome(result.outcome));
+  $("side-b-outcome").className = result.outcome.kind === "violation" ? "violation-text" : "";
+  setText("side-text", sideSummary(base, base.side));
+  $("to-side-diff").disabled = compared.differs === null;
+  setText("side-cli", `evocation replay --app ${base.app} --variant ${variant} --file scenario.json`);
+  setDownload($("download-side"), base.scenario);
+  $("side-body").hidden = false;
+  renderMarkers();
+  // Land on the difference: that is what there is to see.
+  select(compared.markA ?? base.index);
+  $("side").scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+// One line on where the two runs part.
+function sideSummary(a, { variant, entries, differs }) {
+  if (differs === null) return `Same trace on ${a.variant} and ${variant}.`;
+  const at = (trace, name) => differs < trace.length
+    ? `${name} #${differs} ${describeEvent(trace[differs].event)}`
+    : `${name} has ended (its last entry is #${trace.length - 1})`;
+  const time = differs < a.entries.length ? a.entries[differs].time : entries[differs].time;
+  const agree = differs === 0 ? "The runs differ from the first entry" :
+    `The runs agree on entries 0 to ${differs - 1} and first differ at entry ${differs}`;
+  return `${agree}, ${seconds(time)}: ${at(a.entries, a.variant)}; ${at(entries, variant)}.`;
+}
+
+// The two windows follow the cursor (compare.js alignedIndex), with the
+// difference outlined in both. Clicking a row moves the cursor there: the
+// same entry up to the difference, the same time after it.
+function renderSide() {
+  const side = run.side;
+  if (!side) return;
+  const fill = (list, entries, at, mark, onClick) => {
+    const from = Math.max(0, at - SIDE_WINDOW);
+    const to = Math.min(entries.length, at + SIDE_WINDOW + 1);
+    const rows = [];
+    let current;
+    for (let i = from; i < to; i++) {
+      const cls = [i === at ? "current" : "", i === mark ? "side-diff" : ""].join(" ").trim();
+      const row = el("li", cls, el("span", "index", `#${i}`), el("span", "time", seconds(entries[i].time)),
+        describeEvent(entries[i].event));
+      if (entries[i].event.type === "Violation") row.classList.add("violation");
+      row.addEventListener("click", () => onClick(i));
+      if (i === at) current = row;
+      rows.push(row);
+    }
+    $(list).replaceChildren(...rows);
+    $(list).scrollTop = current.offsetTop - ($(list).clientHeight - current.offsetHeight) / 2;
+  };
+  fill("side-a", run.entries, run.index, side.markA, select);
+  const other = alignedIndex(side.differs, run.index, side.entries, run.time);
+  fill("side-b", side.entries, other, side.markB, (i) => {
+    if (side.differs === null || i <= side.differs) select(i);
+    else setTime(side.entries[i].time);
+  });
 }
 
 // ----- cluster view -----
@@ -1165,6 +1272,8 @@ function wire() {
   $("edit-run").addEventListener("click", () => job(doRunEdited, "edit-status"));
   $("edit-shrink").addEventListener("click", () => job(doShrinkEdited, "seed-status"));
   $("to-diverge").addEventListener("click", () => run?.diverge != null && select(run.diverge));
+  $("side-run").addEventListener("click", () => job(doSide, "side-status"));
+  $("to-side-diff").addEventListener("click", () => run?.side?.markA != null && select(run.side.markA));
   // The running job's status lines then say "stopped" (see `job`).
   $("stop").addEventListener("click", stopWorker);
 
