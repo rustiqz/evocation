@@ -23,12 +23,14 @@ use evocation_core::{
     AppSpec, Ctx, Duration, Failure, Node, NodeId, Outcome, RequestId, RunReport, Scenario,
     Simulation, Time,
 };
+pub use invariant::StaleWriteCheck;
 use locker::Locker;
 use resource::Resource;
 use serde::{Deserialize, Serialize};
 
 const COORDINATOR: NodeId = NodeId(0);
-const RESOURCE: NodeId = NodeId(1);
+/// The node whose disk holds the accepted writes ([`StaleWriteCheck`] reads it).
+pub const RESOURCE: NodeId = NodeId(1);
 
 /// How long a lease lasts. Short, so that faults (10 ms to 2 s) can outlast it.
 const LEASE_TTL: Duration = Duration::millis(300);
@@ -291,6 +293,14 @@ fn shrink_with(config: Config, scenario: &Scenario<()>) -> Result<Scenario<()>, 
 fn shrink(variant: &str, scenario_json: &str) -> Result<String, String> {
     let small = shrink_with(config(variant)?, &parse(scenario_json)?)?;
     serde_json::to_string(&small).map_err(|e| e.to_string())
+}
+
+/// For runtimes outside the simulator (`evocation-real`, R9.1): the node
+/// factory of `variant`. Node `id` gets its role from its id, as in a
+/// simulation; a cluster needs at least three nodes.
+pub fn node_factory(variant: &str) -> Result<impl Fn(NodeId, &[NodeId]) -> LockNode, String> {
+    let config = config(variant)?;
+    Ok(move |id, peers: &[NodeId]| config.build(id, peers))
 }
 
 pub fn app() -> AppSpec {

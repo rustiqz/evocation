@@ -2,7 +2,7 @@
 
 use crate::RESOURCE;
 use crate::resource::ACCEPTED;
-use evocation_core::{Invariant, World};
+use evocation_core::{Disk, Invariant, World};
 
 /// `no-stale-write`: the resource's list of accepted tokens only ever grows by
 /// appending, and never decreases.
@@ -16,12 +16,7 @@ use evocation_core::{Invariant, World};
 /// It remembers the bytes it has already checked, so each event only parses
 /// and compares the entries added since.
 #[derive(Default)]
-pub struct NoStaleWrite {
-    /// The part of the accepted list that was checked and found fine.
-    seen: Vec<u8>,
-    /// The last token in `seen`.
-    last: Option<u64>,
-}
+pub struct NoStaleWrite(StaleWriteCheck);
 
 impl Invariant<crate::LockNode> for NoStaleWrite {
     fn name(&self) -> &str {
@@ -29,9 +24,27 @@ impl Invariant<crate::LockNode> for NoStaleWrite {
     }
 
     fn check(&mut self, world: &World<crate::LockNode>) -> Result<(), String> {
-        let Some(disk) = world.disk(RESOURCE) else {
-            return Ok(());
-        };
+        match world.disk(RESOURCE) {
+            Some(disk) => self.0.observe(disk),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The no-stale-write rule on its own, for any sequence of views of the
+/// resource's disk: the invariant above feeds it after every event, and a
+/// real cluster (`evocation-real`) feeds it the resource's disk file.
+#[derive(Default)]
+pub struct StaleWriteCheck {
+    /// The part of the accepted list that was checked and found fine.
+    seen: Vec<u8>,
+    /// The last token in `seen`.
+    last: Option<u64>,
+}
+
+impl StaleWriteCheck {
+    /// Check the resource's disk as it is now, against every earlier view.
+    pub fn observe(&mut self, disk: &Disk) -> Result<(), String> {
         let bytes = disk.read(ACCEPTED).unwrap_or_default();
 
         // What we saw before must still be there, unchanged.
@@ -58,5 +71,10 @@ impl Invariant<crate::LockNode> for NoStaleWrite {
         self.seen.extend(new.iter().flatten());
         self.last = previous;
         Ok(())
+    }
+
+    /// How many accepted writes it has checked.
+    pub fn accepted(&self) -> usize {
+        self.seen.len() / 8
     }
 }
