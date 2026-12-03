@@ -149,3 +149,64 @@ test("indexAt finds the last entry at or before a time", () => {
   assert.equal(indexAt(lock, 0), lock.findLastIndex((e) => e.time === 0));
   assert.equal(indexAt(lock, 1e12), lock.length - 1);
 });
+
+// ----- linked panes: what an entry involves (R7.3) -----
+
+import { involved } from "./static/model.js";
+
+test("a message's send and arrival name each other, its nodes and its message", () => {
+  for (const [entries, model] of [[lock, lockModel], [raft, raftModel]]) {
+    let checked = 0;
+    entries.forEach(({ event: ev }, i) => {
+      if (ev.type !== "Delivered") return;
+      const at = involved(model, i);
+      const m = model.messages[at.message];
+      // The arrival is this message's end, and its send is the one related entry.
+      assert.equal(m.endIndex, i);
+      assert.deepEqual(at.related, [m.sentIndex]);
+      const sent = entries[m.sentIndex].event;
+      assert.ok(sent.type === "Sent" || sent.type === "Invoke" || sent.type === "Duplicated");
+      if (sent.type === "Sent") assert.deepEqual(sent.payload, ev.payload);
+      // From the send's side it is the same message, pointing back. (An
+      // Invoke is also a request: its Return is related too.)
+      const back = involved(model, m.sentIndex);
+      assert.equal(back.message, at.message);
+      if (sent.type === "Invoke") assert.ok(back.related.includes(i));
+      else assert.deepEqual(back.related, [i]);
+      // Both ends' nodes are named, and the clients if one end is a client.
+      const nodes = [ev.from, ev.to].filter((e) => "Node" in e).map((e) => e.Node);
+      assert.deepEqual(at.nodes, [...new Set(nodes)].sort((a, b) => a - b));
+      assert.equal(at.clients, [ev.from, ev.to].some((e) => "Client" in e));
+      checked++;
+    });
+    assert.ok(checked > 100);
+  }
+});
+
+test("a request's Invoke and Return name each other and the node it went to", () => {
+  let checked = 0;
+  raft.forEach(({ event: ev }, i) => {
+    if (ev.type !== "Return") return;
+    const at = involved(raftModel, i);
+    const invoke = at.related.find((j) => raft[j].event.type === "Invoke");
+    assert.deepEqual(raft[invoke].event.id, ev.id);
+    assert.deepEqual(at.nodes, [raft[invoke].event.node]);
+    assert.equal(at.clients, true);
+    assert.ok(involved(raftModel, invoke).related.includes(i));
+    checked++;
+  });
+  assert.ok(checked > 10);
+});
+
+test("a fault names its node or the nodes of the links it cuts", () => {
+  // lock-service seed 11: n2 crashes at 1.953148 s.
+  const crash = lock.findIndex(({ time, event }) => event.type === "Crash" && time === 1_953_148);
+  assert.deepEqual(involved(lockModel, crash), { nodes: [2], clients: false, message: null, related: [] });
+  const partition = raft.findIndex(({ event }) => event.type === "Partition");
+  assert.notEqual(partition, -1);
+  const ends = raft[partition].event.links.flat().filter((e) => "Node" in e).map((e) => e.Node);
+  assert.ok(ends.length > 0);
+  assert.deepEqual(involved(raftModel, partition).nodes, [...new Set(ends)].sort((a, b) => a - b));
+  const violation = lock.length - 1;
+  assert.deepEqual(involved(lockModel, violation), { nodes: [], clients: false, message: null, related: [] });
+});
