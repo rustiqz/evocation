@@ -263,7 +263,7 @@ Requirements R7.x, design section 21. Four branches.
 - [x] `feat/m7-linked`: linked panes, guided tour, shareable links (R7.3, R7.5, R7.6)
 - [x] `feat/m7-fault-editing`: fault editing in the playground (R7.8); swarm (R7.9)
       comes with `feat/m8-panel`
-- [ ] `feat/m7-side-by-side`: side by side (R7.4)
+- [x] `feat/m7-side-by-side`: side by side (R7.4)
 - [ ] `feat/m7-polish`: polish (R7.7)
 
 ## M8: Hunt farm (Dec 1-2)

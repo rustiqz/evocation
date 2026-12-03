@@ -910,7 +910,7 @@ Plain JS, no framework, no server, as section 16.
   shows both outcomes and hashes, a line naming the two entries at the
   difference ("figure-8 #577 State ... / correct #577 Sent ..."), "Jump to
   the difference", and two event windows, one per variant, that follow the
-  cursor: before the difference both show the same index, after it the
+  cursor: up to the difference both show the same index, after it the
   other run shows the last entry at or before the cursor's time. The
   difference gets a timeline marker and an outline in both windows and in
   the main event list. A new run clears the comparison; it has no link.
