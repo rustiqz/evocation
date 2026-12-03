@@ -59,9 +59,9 @@ fn real(name: &str, args: &[&str]) -> Real {
     }
 }
 
-/// Notes from the history whose text starts with `prefix`.
+/// Notes among the record's notable events whose text starts with `prefix`.
 fn notes(record: &Value, prefix: &str) -> usize {
-    record["history"]
+    record["notable"]
         .as_array()
         .unwrap()
         .iter()
@@ -93,7 +93,36 @@ fn check_record_of(record: &Value, app: &str, variant: &str) {
     assert_eq!(record["nodes"], 5);
     assert_eq!(record["ports"].as_array().unwrap().len(), 25);
     assert!(record["duration_ms"].as_u64().unwrap() >= 6000);
-    assert!(record["history"].as_array().unwrap().len() > 100);
+    // Compact (design 23, feat/m9-real-memory): counts, notable events and
+    // a tail; every event is in the events file next to the record.
+    assert!(record.get("history").is_none());
+    let total = record["events"]["total"].as_u64().unwrap();
+    assert!(total > 100);
+    let counted: u64 = record["events"]["by_type"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|n| n.as_u64().unwrap())
+        .sum();
+    assert_eq!(counted, total);
+    let file = PathBuf::from(record["events"]["file"].as_str().expect("an events file"));
+    let lines = std::fs::read_to_string(&file).expect("the events file");
+    assert_eq!(lines.lines().count() as u64, total);
+    let _ = std::fs::remove_file(&file);
+    for entry in record["notable"].as_array().unwrap() {
+        let kind = entry["event"]["type"].as_str().unwrap();
+        assert!(
+            !["Sent", "Delivered", "TimerSet", "State"].contains(&kind),
+            "{entry}"
+        );
+    }
+    let mut per_type = std::collections::BTreeMap::new();
+    for entry in record["tail"].as_array().unwrap() {
+        *per_type
+            .entry(entry["event"]["type"].to_string())
+            .or_insert(0) += 1;
+    }
+    assert!(per_type.values().all(|&n| n <= 100), "{per_type:?}");
     for fault in record["faults"].as_array().unwrap() {
         assert!(fault["at_us"].is_u64(), "{fault}");
         assert!(!fault["nodes"].as_array().unwrap().is_empty(), "{fault}");
@@ -196,7 +225,7 @@ fn fenced_holds_through_crashes_and_restarts() {
         );
         check_record(&run.record, "fenced");
         assert_eq!(run.code, 0, "{}", run.stdout);
-        let restarts = run.record["history"]
+        let restarts = run.record["notable"]
             .as_array()
             .unwrap()
             .iter()
@@ -485,4 +514,59 @@ fn raft_kv_correct_holds_through_partitions_and_netem() {
     assert_eq!(run.code, 0, "{}", run.stdout);
     assert!(faults(&run.record, "partition") + faults(&run.record, "netem") >= 1);
     assert!(answered(&run.record) >= 50);
+}
+
+/// Every fault that starts has its end in the record: one that is still on
+/// when the run ends is ended then, and logged "end of run". Partition and
+/// netem go through `true` in place of sudo, so nothing is really cut: only
+/// the driver's schedule runs.
+#[test]
+fn faults_still_on_at_the_end_are_ended_and_logged() {
+    for seed in ["2", "3", "9"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_evocation"))
+            .args([
+                "real",
+                "--app",
+                "raft-kv",
+                "--duration",
+                "2",
+                "--seed",
+                seed,
+            ])
+            .args(["--nemesis", "pause,partition,netem"])
+            .arg("--out")
+            .arg(std::env::temp_dir().join(format!(
+                "evocation-real-end-{seed}-{}.json",
+                std::process::id()
+            )))
+            .env("EVOCATION_SUDO", "true")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let path = stdout
+            .lines()
+            .find_map(|l| l.strip_prefix("record: "))
+            .expect("a record line");
+        let record: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let _ = std::fs::remove_file(path);
+        if let Some(events) = record["events"]["file"].as_str() {
+            let _ = std::fs::remove_file(events);
+        }
+        let faults = record["faults"].as_array().unwrap();
+        let count = |kind: &str| faults.iter().filter(|f| f["kind"] == kind).count();
+        assert_eq!(count("pause"), count("resume"), "{faults:?}");
+        assert_eq!(count("partition"), count("heal"), "{faults:?}");
+        assert_eq!(count("netem"), count("netem-end"), "{faults:?}");
+        let ended = faults
+            .iter()
+            .filter(|f| f["detail"] == "end of run")
+            .count();
+        if ended >= 1 {
+            return;
+        }
+        eprintln!("seed {seed}: no fault was still on at the end; trying the next");
+    }
+    panic!("no run had a fault still on at its end");
 }
