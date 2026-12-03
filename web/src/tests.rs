@@ -687,7 +687,15 @@ fn a_bad_edit_is_an_error_that_names_the_fault() {
         ),
         (
             r#"{"at":5,"fault":{"ClockSkew":{"node":1,"jump_us":0,"rate_ppm":0}}}"#,
-            "fault 2: a clock's rate",
+            "fault 2: a clock's rate must be from 1 to 10000000 ppm, at most 10 times normal speed",
+        ),
+        (
+            r#"{"at":5,"fault":{"ClockSkew":{"node":1,"jump_us":0,"rate_ppm":10000001}}}"#,
+            "fault 2: a clock's rate must be from 1 to 10000000 ppm, at most 10 times normal speed",
+        ),
+        (
+            r#"{"at":5,"fault":{"ClockSkew":{"node":1,"jump_us":0,"rate_ppm":4294967295}}}"#,
+            "fault 2: a clock's rate must be from 1 to 10000000 ppm",
         ),
         (
             r#"{"at":5,"fault":{"SetNet":{"config":{"delay_min":9,"delay_max":1,"drop_ppm":0,"dup_ppm":0},"duration":5}}}"#,
@@ -701,6 +709,13 @@ fn a_bad_edit_is_an_error_that_names_the_fault() {
     for (bad, expected) in cases {
         let message = error(edit_faults(&scenario, &fault(bad)));
         assert!(message.starts_with(expected), "{bad}: {message}");
+    }
+    // The bounds themselves are allowed.
+    for rate in [1, 10_000_000] {
+        let skew = format!(
+            r#"{{"at":5,"fault":{{"ClockSkew":{{"node":1,"jump_us":0,"rate_ppm":{rate}}}}}}}"#
+        );
+        ok(edit_faults(&scenario, &fault(&skew)));
     }
     assert!(error(edit_faults(&scenario, "{}")).starts_with("the faults are not a JSON list"));
     assert!(error(edit_faults(&scenario, "[1,")).starts_with("the faults are not a JSON list"));

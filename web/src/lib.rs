@@ -309,6 +309,10 @@ fn edit_scenario_faults(scenario: &str, faults: &str) -> Result<Value, String> {
     Ok(json!({ "summary": summary(&text)?, "scenario": text }))
 }
 
+/// The fastest clock an edit may set: 10 times normal speed (1_000_000 ppm).
+/// The generators stay within 0.8 to 1.2 times, the gallery within 0.25 to 1.2.
+const MAX_RATE_PPM: u32 = 10_000_000;
+
 /// What an edited fault must satisfy. The simulator would quietly ignore
 /// most of these mistakes (a missing node, a factor of 0), and an edit that
 /// does nothing looks like a bug in the page, so they are errors here.
@@ -362,8 +366,14 @@ fn check_fault(timed: &TimedFault, nodes: u64) -> Result<(), String> {
             node: n, rate_ppm, ..
         } => {
             node(n)?;
-            if *rate_ppm == 0 {
-                return Err("a clock's rate must be at least 1 ppm".into());
+            // 1_000_000 is normal speed. A clock far faster fires its
+            // timers so often that a run hits the event limit with a huge
+            // trace (rate 4294967295: 246k entries, a 31 MB reply, about
+            // 1.5 GB of memory), enough to kill a phone's tab.
+            if !(1..=MAX_RATE_PPM).contains(rate_ppm) {
+                return Err(format!(
+                    "a clock's rate must be from 1 to {MAX_RATE_PPM} ppm, at most 10 times normal speed"
+                ));
             }
             Ok(())
         }

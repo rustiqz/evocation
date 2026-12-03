@@ -922,8 +922,11 @@ Plain JS, no framework, no server, as section 16.
   `edit_faults(scenario, faults)` (section 16) checks every fault and
   returns the new scenario: serde parses each `{at, fault}` (unknown fields
   rejected), then nodes must exist, a cut link needs two different nodes,
-  a partition a non-empty group, a slow node factor and a clock rate at
-  least 1, and a network `delay_min <= delay_max` with ppm values at most
+  a partition a non-empty group, a slow node factor at least 1, a clock
+  rate from 1 to 10,000,000 ppm (at most 10 times normal speed: at
+  4,294,967,295 a raft-kv run hits the event limit with 246k entries, a
+  31 MB reply and about 1.5 GB of memory; generators stay within 0.8 to
+  1.2 times), and a network `delay_min <= delay_max` with ppm values at most
   1,000,000. A fault after the deadline is allowed (variants generate some;
   it never happens). Every fault of the generators and the gallery passes,
   and writing them back unchanged gives the same trace hash (a native test).
