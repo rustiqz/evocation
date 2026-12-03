@@ -28,13 +28,28 @@ function startWorker() {
     if (data.progress) return job.onProgress?.(data.progress);
     pending.delete(data.id);
     const reply = JSON.parse(data.reply);
+    // A call that threw (a wasm trap: a panic, or out of memory) leaves the
+    // wasm instance unsafe to use again: start over with a fresh worker.
+    if (data.fatal) return dropWorker(new Error(`${reply.error}. The simulator stopped; the next action starts a new one`), job);
     if ("error" in reply) job.reject(new Error(reply.error));
     else job.resolve(reply.ok);
   };
+  // The worker itself died (it could not load, or an error escaped it).
   worker.onerror = (e) => {
     e.preventDefault();
-    failAll(new Error(`the worker failed: ${e.message || "could not load"}`));
+    dropWorker(new Error(`the simulator failed (${e.message || "it could not load"}); the next action starts a new one`));
   };
+}
+
+// Drop a broken worker and fail every job it had (`job` too, if its reply
+// already left `pending`). The next call starts a fresh worker, as Stop
+// does. Not at once: a worker that cannot even load would fail again
+// straight away, over and over.
+function dropWorker(error, job = null) {
+  worker.terminate();
+  worker = null;
+  job?.reject(error);
+  failAll(error);
 }
 
 // Rejection reason for jobs cut short by Stop: not an error to show.
@@ -50,13 +65,14 @@ function call(op, args, onProgress) {
   return new Promise((resolve, reject) => {
     const id = nextId++;
     pending.set(id, { resolve, reject, onProgress });
+    if (!worker) startWorker(); // the last one broke (see dropWorker)
     worker.postMessage({ id, op, args });
   });
 }
 
 // Stop whatever runs: a worker cannot be interrupted, so replace it.
 function stopWorker() {
-  worker.terminate();
+  worker?.terminate();
   failAll(new Stopped("stopped"));
   startWorker();
 }

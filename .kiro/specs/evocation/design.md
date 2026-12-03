@@ -441,6 +441,14 @@ no build step besides wasm-pack (output in `web/static/pkg/`, not committed).
 - Hunt and shrink run in a Web Worker so the page stays responsive. The worker
   hunts in chunks and reports progress; Stop terminates it and starts a fresh
   one.
+- If the worker breaks, the page recovers. A call that throws (a wasm trap:
+  a panic, or out of memory) comes back marked `fatal`, because the wasm
+  instance must not be used after a trap. An error that escapes the worker,
+  or one that stops it from loading, fires its `error` event. Either way the
+  job shows the error, the worker is terminated, and the next call starts a
+  fresh one. That happens on the next call rather than at once, so a worker
+  that cannot load does not restart in a loop. A worker killed without any
+  event still leaves Stop.
 - UI: app and variant picker; Hunt (start seed and count); seed box with Run and
   Shrink; event timeline with step and jump controls (start, previous, next,
   end, jump to violation, slider); per-node state panel rebuilt from `State`
