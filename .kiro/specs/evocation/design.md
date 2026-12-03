@@ -957,6 +957,31 @@ Two PRs: `feat/m8-farm` (CLI, CI, droplet scripts, publishing) and
   `ReadWritePaths=/var/lib/evocation-farm`, `TimeoutStartSec=15min`) and
   `evocation-farm.timer` (`OnCalendar=*:0/10`, `Persistent=true`,
   `OnBootSec=2min`).
+- **Service hardening**: the service also has `UMask=0077`, no capabilities
+  (`CapabilityBoundingSet=` and `AmbientCapabilities=` empty),
+  `RestrictSUIDSGID`, `PrivateDevices`, `ProtectClock`, `ProtectHostname`,
+  `ProtectKernelTunables`, `ProtectKernelModules`, `ProtectKernelLogs`,
+  `ProtectControlGroups`, `ProtectProc=invisible`, `ProcSubset=pid`,
+  `RemoveIPC`, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`,
+  `RestrictNamespaces`, `RestrictRealtime`, `LockPersonality`,
+  `MemoryDenyWriteExecute`, `SystemCallArchitectures=native`, and
+  `SystemCallFilter=@system-service` minus `@privileged @resources` with
+  `SystemCallErrorNumber=EPERM`.
+  - **Score:** `systemd-analyze security --offline=true` goes from 8.3
+    EXPOSED to 1.2 OK.
+  - **Nothing dropped:** a real tick ran under all of these options as a
+    transient user service: the release download with curl and sha256sum,
+    jq, the hunt (also with all CPUs), and git pushing to a local
+    repository. `ssh` and `git ls-remote` reached GitHub over SSH. So no
+    option was removed. Blocking `@resources` is safe because systemd
+    applies `Nice=` and the idle scheduling before the tick starts.
+  - **Checks:** `check.sh` runs `systemd-analyze verify` on both units (the
+    service with `ExecStart` pointed at `/bin/true`, since `farm.sh` exists
+    only once installed). It fails if the exposure score is above 3
+    (`--threshold=30`, systemd's 0-100 scale). Without `systemd-analyze` it
+    prints a message and skips both.
+  - **Deploying:** a unit change reaches the droplet by copying `ops/` again
+    and rerunning `install.sh`.
 - **`farm.json`**: `updated_at` (UTC, RFC 3339), `build` (commit SHA),
   `build_started_at`, `swarm: true`, and `variants`: one object per app and
   variant, in `evocation list` order, with `app`, `variant`,

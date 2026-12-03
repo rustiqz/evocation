@@ -1,4 +1,10 @@
 # One tick of the hunt farm (ops/farm.sh). Started by evocation-farm.timer.
+#
+# A tick runs bash, curl, sha256sum, jq, git and ssh, and the evocation
+# binary. It needs the network (the release download and the push to GitHub)
+# and its state directory, and nothing else. Everything below takes away
+# what it does not need; `systemd-analyze security evocation-farm.service`
+# scores the result.
 [Unit]
 Description=Evocation hunt farm: one tick
 After=network-online.target
@@ -19,9 +25,44 @@ CPUSchedulingPolicy=idle
 IOSchedulingClass=idle
 MemoryMax=300M
 
-# It may write its state directory and nothing else.
+# Files: it may write its state directory and nothing else, and what it
+# writes is readable by farm only.
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=/var/lib/evocation-farm
+UMask=0077
+
+# No privileges: no capabilities, no set-user-ID programs.
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+
+# The kernel and the rest of the machine are out of reach.
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+ProcSubset=pid
+RemoveIPC=yes
+
+# Only the sockets it uses: IPv4 and IPv6 for HTTPS and SSH, Unix sockets
+# for name lookups.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+# System calls: what ordinary services use, minus privileged ones and ones
+# that change resource limits or priorities (systemd sets Nice= and the idle
+# scheduling before the tick starts). A blocked call fails with EPERM.
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM

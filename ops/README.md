@@ -14,7 +14,7 @@ design is in `.kiro/specs/evocation/design.md`, section 22.
 - `evocation-farm.timer` starts a tick every 10 minutes, and 2 minutes after
   boot. `evocation-farm.service` runs it as the user `farm` with `Nice=19`, idle
   CPU and IO scheduling, at most 300 MB of memory, and write access to
-  `/var/lib/evocation-farm` only.
+  `/var/lib/evocation-farm` only. It is also sandboxed (see Hardening below).
 - `install.sh` sets it all up. It is safe to rerun.
 
 The binary comes from the `farm-latest` prerelease. CI rebuilds it on every
@@ -109,14 +109,44 @@ The state lives in `/var/lib/evocation-farm/`:
 | `data/` | `farm.json`, in a git repository that keeps a single commit |
 | `ssh/` | The deploy key and GitHub's pinned SSH host keys |
 
+## Hardening
+
+Beyond the user and the read-only file system, the service has:
+- no capabilities, and no set-user-ID programs;
+- no devices, kernel tunables, kernel modules, kernel logs or clock;
+- no other users' processes;
+- only IPv4, IPv6 and Unix sockets, and no new namespaces;
+- no writable and executable memory;
+- a system call filter (`@system-service` minus `@privileged` and
+  `@resources`; blocked calls fail with `EPERM`);
+- `UMask=0077`, so the files it creates are readable by `farm` only.
+
+The full list, with the reason for each group, is in
+`evocation-farm.service`. To score it on the droplet:
+
+```sh
+systemd-analyze security evocation-farm.service
+```
+
+Before these options it scored 8.3 EXPOSED. With them
+`systemd-analyze security --offline=true` scores the file 1.2 OK. `check.sh`
+fails if the score goes above 3.
+
 ## Updates
 
 - **New binary**: automatic. Each tick compares the release checksum. A new
   build starts the counts afresh, because seeds found by an older build may
   not fail the same way in the site's build.
-- **New scripts or units**: copy `ops/` again and rerun
-  `sudo ~/evocation-ops/install.sh`. It keeps the key, the state and the
-  timer's state.
+- **New scripts or units**, such as the hardened service: copy `ops/` again
+  and rerun the installer. It keeps the key, the state and the timer's state,
+  and the next tick runs under the new unit:
+
+  ```sh
+  ssh evocation-sfo2-01 'rm -r ~/evocation-ops'   # else scp nests a second ops/ inside
+  scp -r ops evocation-sfo2-01:evocation-ops
+  ssh evocation-sfo2-01 'sudo ~/evocation-ops/install.sh'
+  ssh evocation-sfo2-01 'systemd-analyze security evocation-farm.service | tail -n 1'
+  ```
 
 ## Running it locally
 

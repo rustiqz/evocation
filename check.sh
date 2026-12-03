@@ -9,6 +9,27 @@ cargo build --target wasm32-unknown-unknown -p evocation-core -p lock-service -p
 # The hunt farm's scripts: syntax, and shellcheck where it is installed.
 for script in ops/*.sh; do bash -n "$script"; done
 if command -v shellcheck > /dev/null; then shellcheck ops/*.sh; fi
+# The farm's systemd units: valid, and the service hardened (design 22). The
+# service's ExecStart only exists once installed, so verify a copy that runs
+# /bin/true instead.
+if command -v systemd-analyze > /dev/null; then
+  units=$(mktemp -d)
+  sed 's|^ExecStart=.*|ExecStart=/bin/true|' ops/evocation-farm.service > "$units/evocation-farm.service"
+  cp ops/evocation-farm.timer "$units/"
+  systemd-analyze verify "$units/evocation-farm.service" "$units/evocation-farm.timer"
+  rm -r "$units"
+  # Exposure score from 0 (locked down) to 10; fail above 3. --threshold
+  # counts in tenths (systemd's 0-100 scale), so 30. Captured first:
+  # a pipe into tail would hide the exit code.
+  if ! score=$(systemd-analyze security --offline=true --threshold=30 ops/evocation-farm.service); then
+    echo "$score" | tail -n 30
+    echo "check.sh: evocation-farm.service scores above 3; harden it again"
+    exit 1
+  fi
+  echo "$score" | tail -n 1
+else
+  echo "check.sh: systemd-analyze not found; skipping the systemd unit checks"
+fi
 # The farm smoke test runs the release binary.
 cargo build --release -p evocation-cli
 # The JavaScript tests (Node built-ins only, no packages): the playground's
