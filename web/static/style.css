@@ -8,6 +8,7 @@
   --bad: #b3261e;
   --bad-bg: #fde7e5;
   --now: #fff4c2;
+  --related: #fce4ef;
   font-family: system-ui, sans-serif;
   color: var(--fg);
 }
@@ -46,6 +47,8 @@ button:disabled { cursor: default; }
 .events li { padding: 0.1rem 0.4rem; border-bottom: 1px solid #eef1f3; cursor: pointer;
   white-space: pre-wrap; overflow-wrap: anywhere; }
 .events li.current { background: var(--now); }
+/* The selected entry's message or request: its other end. */
+.events li.related { box-shadow: inset 4px 0 0 var(--cv-sel); background: var(--related); }
 .events li.violation { background: var(--bad-bg); color: var(--bad); font-weight: 600; }
 .events li.current.violation { outline: 2px solid var(--bad); }
 .events .index, .events .time { color: var(--muted); margin-right: 0.5rem; }
@@ -67,7 +70,7 @@ button:disabled { cursor: default; }
 .node { background: white; border: 1px solid var(--line); border-radius: 4px; padding: 0.3rem 0.5rem; }
 .node .name { font-weight: 600; }
 .node.down { opacity: 0.55; border-style: dashed; }
-.node.changed { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.node.involved { border-color: var(--cv-sel); box-shadow: 0 0 0 1px var(--cv-sel); }
 .node .flag { color: var(--bad); margin-left: 0.5rem; }
 .node dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.5rem; margin: 0.2rem 0 0; }
 .node dt { color: var(--muted); }
@@ -107,6 +110,7 @@ button:disabled { cursor: default; }
   --cv-coordinator: #6b3fa0;
   --cv-resource: #2e7d32;
   --cv-locker: #00796b;
+  --cv-sel: #d81b60;               /* what the selected event involves */
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -127,6 +131,7 @@ button:disabled { cursor: default; }
     --cv-coordinator: #c39bff;
     --cv-resource: #81c784;
     --cv-locker: #4dd0c1;
+    --cv-sel: #ff80ab;
   }
 }
 
@@ -145,6 +150,12 @@ button:disabled { cursor: default; }
 .cluster .msg { fill: var(--cv-msg); }
 .cluster .msg.unfinished { fill: none; stroke: var(--cv-msg); stroke-width: 1.5; }
 .cluster .drop { fill: var(--cv-drop); }
+.cluster .ring { fill: none; stroke: var(--cv-sel); stroke-width: 3; }
+.cluster .selected-link { stroke: var(--cv-sel); stroke-width: 3; opacity: 0.6; }
+/* Marks only: the pointer goes through them to the node (hover). */
+.cluster .ring, .cluster .selected-link { pointer-events: none; }
+.cluster .msg.selected { fill: var(--cv-sel); stroke: none; }
+.cluster .node { cursor: pointer; }
 
 /* Role colours, on the node circles and the legend swatches. A crashed node
    has no role, so it stays grey. */
@@ -184,3 +195,13 @@ button:disabled { cursor: default; }
   background: white; border: 1px solid var(--line); border-radius: 4px; }
 .finds button:hover, .finds button:focus-visible { border-color: var(--accent); }
 .snapshot { color: var(--bad); }
+
+/* ----- linked panes, the guided tour and links (R7.3, R7.5, R7.6) ----- */
+/* The hovered node's state, under the cluster view. */
+.hover { display: block; max-width: 28rem; margin: 0.25rem auto; min-height: 2rem; }
+.tour { margin: 0.5rem 0; padding: 0.5rem 0.75rem; background: white; border: 1px solid var(--accent);
+  border-radius: 6px; scroll-margin-top: 0.5rem; }
+.tour p { margin: 0.4rem 0 0; }
+.notice { margin: 0.75rem 0; padding: 0.5rem 1rem; border: 1px solid var(--accent); border-radius: 6px;
+  background: #eaf1fb; overflow-wrap: anywhere; }
+.notice p, .notice ul { margin: 0 0 0.4rem; }
