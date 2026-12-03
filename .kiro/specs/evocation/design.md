@@ -1188,7 +1188,11 @@ and tc netem come in `feat/m9-real-raft`):
   `y` on `ports[x * n + y]` and from clients on `ports[x * n + x]`. Peer
   frames are unchanged; on a client port a request is
   `{"client": c, "op": n, "request": ...}` and the answer
-  `{"op": n, "response": ...}`. `--port P` gives `P .. P + n * n`.
+  `{"op": n, "response": ...}`. `--port P` gives `P .. P + n * n`;
+  without it a run claims a free block of 64 ports outside the kernel's
+  ephemeral range with a lock file in the temp directory, so parallel
+  runs (the tests) never share a port, even while a crashed node's ports
+  are unbound.
 - Client process (`evocation real-client`, raft-kv only): 4 clients, each
   one operation at a time with 20 to 100 ms between them, on keys a to c.
   `Get`, `Put` and `Cas` as in the simulator (values `v<op>`, a `Cas`
@@ -1226,8 +1230,9 @@ and tc netem come in `feat/m9-real-raft`):
   driver dies. SIGINT, SIGTERM and SIGHUP set a flag (a minimal handler
   through libc's `signal`, no new crate); the driver then stops as on an
   error: processes killed, network rules removed, run directory deleted
-  (a guard, so a panic deletes it too). Only SIGKILL leaves the directory
-  and rules behind. The driver logs spawns (with pids) and faults on
+  (a guard, so a panic deletes it too) and its port lock file. Only
+  SIGKILL leaves the directory, the lock file and the rules behind; the
+  next run clears the rules and takes over the lock file. The driver logs spawns (with pids) and faults on
   stderr.
 - Disk files store a value as a JSON string when it is UTF-8 (raft-kv's
   state is JSON) and as a byte array otherwise.
