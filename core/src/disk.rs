@@ -109,6 +109,20 @@ impl Disk {
         serde_json::from_slice(&self.read(key)?).ok()
     }
 
+    /// The durable data only: what a crash keeps. A real runtime saves this
+    /// to a file after each `fsync` (see [`crate::host`]).
+    pub fn durable(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.durable
+    }
+
+    /// A disk holding `durable` and nothing pending, as after a restart.
+    pub fn from_durable(durable: BTreeMap<String, Vec<u8>>) -> Disk {
+        Disk {
+            durable,
+            ..Disk::default()
+        }
+    }
+
     pub(crate) fn pending_len(&self) -> usize {
         self.pending.len()
     }
