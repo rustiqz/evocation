@@ -11,6 +11,10 @@
 //! - a scenario is an opaque string: JavaScript hands back exactly what it got;
 //! - any other integer too big for a JavaScript number becomes a string.
 //!
+//! `hunt`, `run` and `shrink` take a `swarm` flag: a seed then builds its
+//! swarm-mode scenario, as `--swarm` does in the CLI. A scenario already
+//! holds its faults, so `swarm` with a scenario is an error.
+//!
 //! The work happens in plain functions returning `Result<Value, String>`, so
 //! native tests can call everything without a browser.
 
@@ -128,22 +132,22 @@ pub fn list_scenarios() -> String {
 /// following chunk starts (`null` after `u64::MAX`). A failure is a violation
 /// or the event limit, as in the CLI.
 #[wasm_bindgen]
-pub fn hunt(app: &str, variant: &str, start: &str, count: u32) -> String {
-    reply(hunt_seeds(app, variant, start, count))
+pub fn hunt(app: &str, variant: &str, start: &str, count: u32, swarm: bool) -> String {
+    reply(hunt_seeds(app, variant, start, count, swarm))
 }
 
 /// Run a seed or a scenario: `{scenario, summary, outcome, trace_hash, entries}`.
 #[wasm_bindgen]
-pub fn run(app: &str, variant: &str, source: &str) -> String {
-    reply(run_source(app, variant, source))
+pub fn run(app: &str, variant: &str, source: &str, swarm: bool) -> String {
+    reply(run_source(app, variant, source, swarm))
 }
 
 /// Shrink a failing seed or scenario:
 /// `{scenario, before, after, outcome_before, outcome_after}`, where `before`
 /// and `after` summarise the input and the shrunk scenario.
 #[wasm_bindgen]
-pub fn shrink(app: &str, variant: &str, source: &str) -> String {
-    reply(shrink_source(app, variant, source))
+pub fn shrink(app: &str, variant: &str, source: &str, swarm: bool) -> String {
+    reply(shrink_source(app, variant, source, swarm))
 }
 
 /// Wrap a result in the `{"ok"}` / `{"error"}` envelope.
@@ -186,7 +190,13 @@ fn gallery() -> Result<Value, String> {
         .collect()
 }
 
-fn hunt_seeds(app: &str, variant: &str, start: &str, count: u32) -> Result<Value, String> {
+fn hunt_seeds(
+    app: &str,
+    variant: &str,
+    start: &str,
+    count: u32,
+    swarm: bool,
+) -> Result<Value, String> {
     let (app, variant) = resolve(app, variant)?;
     let start = parse_seed(start)?;
     if !(1..=MAX_HUNT_COUNT).contains(&count) {
@@ -201,7 +211,7 @@ fn hunt_seeds(app: &str, variant: &str, start: &str, count: u32) -> Result<Value
     // In order, so the first failure is the lowest. `check` skips the trace.
     for seed in start..=last {
         let seed_error = |e: String| format!("seed {seed}: {e}");
-        let scenario = (app.generate)(variant, seed).map_err(seed_error)?;
+        let scenario = generate(&app, variant, seed, swarm).map_err(seed_error)?;
         let outcome = (app.check)(variant, &scenario).map_err(seed_error)?;
         if outcome != Outcome::Completed {
             return Ok(json!({
@@ -217,9 +227,9 @@ fn hunt_seeds(app: &str, variant: &str, start: &str, count: u32) -> Result<Value
     Ok(json!({ "found": null, "next": next }))
 }
 
-fn run_source(app: &str, variant: &str, source: &str) -> Result<Value, String> {
+fn run_source(app: &str, variant: &str, source: &str, swarm: bool) -> Result<Value, String> {
     let (app, variant) = resolve(app, variant)?;
-    let scenario = scenario_for(&app, variant, source)?;
+    let scenario = scenario_for(&app, variant, source, swarm)?;
     let report = (app.run)(variant, &scenario)?;
     let entries = serde_json::to_value(&report.trace.entries).map_err(|e| e.to_string())?;
     Ok(json!({
@@ -231,9 +241,9 @@ fn run_source(app: &str, variant: &str, source: &str) -> Result<Value, String> {
     }))
 }
 
-fn shrink_source(app: &str, variant: &str, source: &str) -> Result<Value, String> {
+fn shrink_source(app: &str, variant: &str, source: &str, swarm: bool) -> Result<Value, String> {
     let (app, variant) = resolve(app, variant)?;
-    let scenario = scenario_for(&app, variant, source)?;
+    let scenario = scenario_for(&app, variant, source, swarm)?;
     let before = (app.check)(variant, &scenario)?;
     let small = (app.shrink)(variant, &scenario)?;
     let after = (app.check)(variant, &small)?;
@@ -277,11 +287,25 @@ fn parse_seed(text: &str) -> Result<u64, String> {
 }
 
 /// `source` is a seed (digits) or a scenario (a JSON object, used as is).
-fn scenario_for(app: &AppSpec, variant: &str, source: &str) -> Result<String, String> {
+/// `swarm` builds a seed's swarm-mode scenario; with a scenario it is an
+/// error, as `--swarm` with `--file` is in the CLI.
+fn scenario_for(app: &AppSpec, variant: &str, source: &str, swarm: bool) -> Result<String, String> {
     if source.trim_start().starts_with('{') {
+        if swarm {
+            return Err("swarm needs a seed: a scenario already holds its faults".into());
+        }
         Ok(source.to_string())
     } else {
-        (app.generate)(variant, parse_seed(source.trim())?)
+        generate(app, variant, parse_seed(source.trim())?, swarm)
+    }
+}
+
+/// A seed's scenario, in normal or swarm mode (as the CLI's `generate`).
+fn generate(app: &AppSpec, variant: &str, seed: u64, swarm: bool) -> Result<String, String> {
+    if swarm {
+        (app.generate_swarm)(variant, seed)
+    } else {
+        (app.generate)(variant, seed)
     }
 }
 
