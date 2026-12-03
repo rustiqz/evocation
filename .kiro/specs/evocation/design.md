@@ -1268,10 +1268,12 @@ and tc netem come in `feat/m9-real-raft`):
 reported 304k events; the driver peaked at 1.6 GB and wrote a 212 MB
 record; message and timer events were 90 % of them):
 - Node events are not kept in memory. Each one is written as it arrives,
-  one JSON line `{at_us, node, event}`, to an events file: next to the
-  record as `<out>.events.jsonl` with `--out` (written there directly, so
-  a tmpfs `/tmp` holds no copy), else `events.jsonl` in the run directory,
-  deleted with it.
+  one JSON line `{n, at_us, node, event}` (`n` counts from 0), to an
+  events file: next to the record with `--out` (`record.json` gets
+  `record.events.jsonl`, written there directly, so a tmpfs `/tmp` holds
+  no copy), else `events.jsonl` in the run directory, deleted with it.
+  The driver also takes every line already waiting before its nemesis
+  checks, so lines do not pile up in the channel.
 - In memory, and in the record, stay only what the verdict and the reader
   need: the client history (raft-kv), the faults, counts of events by
   type, the "notable" events (every type except `Sent`, `Delivered`,

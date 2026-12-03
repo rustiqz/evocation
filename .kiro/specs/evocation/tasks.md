@@ -297,7 +297,7 @@ Requirements R9.x, design section 23.
       delay/loss (tc netem) through `sudo -n`, `ops/real-sudoers`; nodes
       die with the driver (`setpriv --pdeathsig`), run directory removed
       on every handled exit (R9.3-R9.6); simulator outputs unchanged
-- [ ] `feat/m9-real-memory`: node events streamed to a file, a compact
+- [x] `feat/m9-real-memory`: node events streamed to a file, a compact
       record, faults still on ended and logged at the end of a run
 - [ ] `feat/m9-real-publish` (follow-up): publish real-run records like farm
       results and show them in the playground (R9.5)
