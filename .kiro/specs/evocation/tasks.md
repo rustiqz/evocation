@@ -291,8 +291,13 @@ Requirements R9.x, design section 23.
       nemesis (pause and crash/restart; no root), run records; lock-service
       buggy shows a real stale write, fenced does not (R9.1-R9.6); simulator
       outputs, `hunt --all --json` and compare.mjs unchanged
-- [ ] `feat/m9-real-raft`: raft-kv on the real cluster, run records published
-      and shown in the playground
+- [ ] `feat/m9-real-raft`: raft-kv on the real cluster with a client process
+      and the linearizability verdict; nemesis partitions (iptables) and
+      delay/loss (tc netem) through `sudo -n`, `ops/real-sudoers`; nodes
+      die with the driver (`setpriv --pdeathsig`), run directory removed
+      on every handled exit (R9.3-R9.6); simulator outputs unchanged
+- [ ] `feat/m9-real-publish` (follow-up): publish real-run records like farm
+      results and show them in the playground (R9.5)
 
 ## Submit (Dec 3) - branch `feat/release`
 - [x] README: what, why, live URL, quickstart, architecture, determinism rules,
