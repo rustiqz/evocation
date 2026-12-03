@@ -122,12 +122,36 @@
       <p class="muted">Compare with the CLI: <code id="shrink-cli"></code></p>
     </section>
 
+    <!-- Fault editing (R7.8): the faults of the run on show, as a form. -->
+    <section id="edit-panel" class="panel" hidden>
+      <h2>Edit faults</h2>
+      <p class="muted">Add, change or remove faults of the run on show, then run the
+        edited scenario. Rust checks the edit first; if it is rejected, the error shows
+        and nothing else changes. The new run is marked where it first differs from the
+        old one. An edited scenario has no shareable link.</p>
+      <p id="edit-base" class="muted"></p>
+      <ol id="edit-faults" class="edit-faults"></ol>
+      <div class="row">
+        <label>New fault <select id="edit-kind"></select></label>
+        <button id="edit-add" type="button" title="Adds it at the cursor's time">Add fault</button>
+        <button id="edit-reset" type="button">Reset to the run on show</button>
+      </div>
+      <div class="row">
+        <button id="edit-run" type="button">Run edited scenario</button>
+        <button id="edit-shrink" type="button" disabled>Shrink edited scenario</button>
+        <a id="download-edited" download="edited.json">Download edited.json</a>
+      </div>
+      <p id="edit-status" class="muted"></p>
+    </section>
+
     <section id="run-panel" class="panel" hidden>
       <h2>Run</h2>
       <p id="run-title"></p>
       <p id="run-outcome"></p>
       <p>Trace hash <code id="run-hash"></code>, <span id="run-count"></span> entries.
         CLI: <code id="run-cli"></code></p>
+      <p id="run-diverge" class="row diverge-text" hidden><span id="diverge-text"></span>
+        <button id="to-diverge" type="button">Jump to the difference</button></p>
       <p class="row"><button id="copy-link" type="button"
         title="The page's URL opens this run at the current position">Copy link</button>
         <span id="copy-status" class="muted"></span></p>

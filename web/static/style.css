@@ -205,3 +205,15 @@ button:disabled { cursor: default; }
 .notice { margin: 0.75rem 0; padding: 0.5rem 1rem; border: 1px solid var(--accent); border-radius: 6px;
   background: #eaf1fb; overflow-wrap: anywhere; }
 .notice p, .notice ul { margin: 0 0 0.4rem; }
+
+/* ----- fault editing (R7.8) ----- */
+.edit-faults { margin: 0.25rem 0 0.5rem; padding-left: 1.5rem; font-family: ui-monospace, monospace;
+  font-size: 0.85rem; }
+.edit-faults li { margin: 0.25rem 0; gap: 0.25rem 0.6rem; padding-bottom: 0.3rem;
+  border-bottom: 1px solid var(--line); }
+.edit-faults input { font: inherit; }
+/* The first entry where an edited run differs from the run before it. */
+:root { --diverge: #8e24aa; }
+.marker.diverge { background: var(--diverge); width: 8px; margin-left: -4px; }
+.events li.diverge { outline: 2px dashed var(--diverge); outline-offset: -2px; }
+.diverge-text { color: var(--diverge); font-weight: 600; }
