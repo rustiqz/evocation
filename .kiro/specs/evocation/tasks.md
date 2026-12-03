@@ -282,7 +282,7 @@ Requirements R21.x, design section 33. Built before M9; dropped ahead of M9 if t
 - [x] `evocation mcp`: stdio JSON-RPC, lifecycle, the six tools (R21.1-R21.4)
 - [x] `cli/tests/mcp.rs` as listed in design section 33
 - [x] `.kiro/settings/mcp.json`; README section "MCP server" (R21.5)
-- [ ] KIRO.md: a real session where Kiro hunts, shrinks and explains a bug
+- [x] KIRO.md: a real session where Kiro hunts, shrinks and explains a bug
       through the server (written after use, not before)
 
 ## M9: Real runtime (Dec 2-3)

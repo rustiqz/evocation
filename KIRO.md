@@ -110,6 +110,38 @@ Five hooks live in [`.kiro/hooks/`](.kiro/hooks/). Four are agent hooks on `Post
 - **The wrong story** (PR #12, above): fixed by the new steering rule.
 - **Time lost on a headless-browser crash** (M6): over an hour spent on a Chromium "Target crashed" that was most likely memory pressure from old build folders in `/tmp`, not a code problem.
 
+## MCP: Kiro debugging through Evocation
+
+**Setup.** `.kiro/settings/mcp.json` starts the server with `cargo run --release -q -p evocation-cli -- mcp`. The tools `list_apps`, `run`, `replay`, `hunt`, `shrink` and `trace_window` are in `autoApprove`. Kiro used only these tools for the investigation and read the source after it had an explanation.
+
+**Calls, in order**
+1. `list_apps`: `raft-kv` has the variants correct, stale-reads, amnesia, lying-fsync, figure-8, rollback, lease-reads.
+2. `hunt` (`app` raft-kv, `variant` amnesia, `seeds` 0..1000): `failing_seed` 17, 8 jobs. Violation of `leader-completeness` at 5.063034 s, trace entry 2383.
+3. `run` (seed 17): 2384 entries, `trace_hash` `a0da79f3b363a668`.
+4. `shrink` (seed 17): faults 18 to 7, ops 100 to 6, deadline 10000000 to 5063034 µs. The violation moved to entry 2200, same time and message.
+5. `replay` (the shrunk scenario passed as `scenario`): 2201 entries, hash `7f8058ee258f066e`. It differs from step 3 because it is a different run.
+6. `trace_window`, `around` violation, `radius` 30: entries 2170 to 2200. Then `around` 1500 with `radius` 100 (too big, see below), then `around` 1900, 1960, 1982 and 1994 with small radii. These found the disk wipes at entries 1964 and 1997.
+
+**What happened** (shrunk run only)
+- Node 3 crashed at 2388200 µs for 780938 µs. While it was down, the others committed index 6 (term 2). After it came back its log had 5 entries, last term 1.
+- Node 4 lost its disk at 3075720 µs, node 0 at 3840224 µs (entry 1964) and node 2 at 3915641 µs (entry 1997, `Crash` then `DiskWiped`).
+- At 5.063 s node 0 was still down, node 1 had the full log (7 entries) and refused its vote. Nodes 2 and 4 were up with `log: 0`.
+- Node 3 sent `RequestVote` for term 15 with `last_index` 5, `last_term` 1. Nodes 4 (entry 2188, 5054959 µs) and 2 (entry 2189, 5063034 µs) granted it. With its own vote that is 3 of 5. Node 3 became leader with no index 6, and the invariant failed in the same microsecond.
+
+**Explanation.** Raft makes a committed entry safe by quorum overlap: any new leader needs votes from a majority, and one voter in that majority must hold the entry and refuse a candidate whose log is behind. Here nodes 0, 2 and 4 lost their disks, and at 5.063 s two of them were up with empty logs, so no voter that held index 6 was left to refuse. An empty log has last term 0, so `up_to_date` in `apps/raft-kv/src/node.rs` is true for any candidate and they voted yes. The servers are correct. The `amnesia` variant breaks the assumption that a node keeps what it acknowledged.
+
+**G8.** `evocation run --app raft-kv --variant amnesia --seed 17` in the shell printed 2384 entries and hash `a0da79f3b363a668`, the same as the MCP `run`.
+
+**What worked**
+- The hunt, run and shrink results carry the exact CLI command to repeat them, and the hashes matched across MCP and CLI.
+- The shrink cut 18 faults to 7 and 100 ops to 6, so the window was small enough to read.
+- `trace_window` returns each node's state at the end of the window, which showed the empty logs without reading entries.
+
+**What was awkward**
+- `trace_window` has no filter. Finding the wipes took five calls at guessed indices. The first one (`around` 1500, `radius` 100) returned more than 30000 characters and was cut off, so I retried with small radii.
+- Passing the shrunk scenario to `replay` and `trace_window` means pasting the whole JSON each time. The `file` argument would avoid that, but I found no tool that saves the shrunk scenario to a file.
+- The shrunk run still has 7 faults, and the shrink does not say which of them cause the violation. I judged that from the trace.
+
 ## How this was built
 
 - **The first core commits were not written by Kiro.** These were M0 and M1 on Nov 28 (the workspace and simulator core, commit `f4d1e32`). They were written with Claude Code, before the rule that all implementation goes through Kiro. Claude also edited the `.kiro/` spec and steering that day.
