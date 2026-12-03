@@ -49,6 +49,70 @@ const FIELDS: [&str; 7] = [
     "term", "log", "commit", "holder", "token", "highest", "phase",
 ];
 
+/// Terminal colours live here so the viewer stays coherent on 256-colour terminals.
+/// When NO_COLOR is present, every style is plain.
+#[derive(Clone, Copy)]
+struct Theme {
+    accent: Style,
+    secondary: Style,
+    muted: Style,
+    violation: Style,
+    passed: Style,
+    warning: Style,
+    selected: Style,
+    crashed: Style,
+    paused: Style,
+    heading: Style,
+}
+
+impl Theme {
+    fn current() -> Self {
+        Self::new(std::env::var_os("NO_COLOR").is_none())
+    }
+
+    fn new(colour: bool) -> Self {
+        if !colour {
+            return Self {
+                accent: Style::default(),
+                secondary: Style::default(),
+                muted: Style::default(),
+                violation: Style::default(),
+                passed: Style::default(),
+                warning: Style::default(),
+                selected: Style::default(),
+                crashed: Style::default(),
+                paused: Style::default(),
+                heading: Style::default(),
+            };
+        }
+        Self {
+            accent: Style::default()
+                .fg(Color::Indexed(208))
+                .add_modifier(Modifier::BOLD),
+            secondary: Style::default().fg(Color::Indexed(97)),
+            muted: Style::default().fg(Color::Indexed(244)),
+            violation: Style::default()
+                .fg(Color::Indexed(231))
+                .bg(Color::Indexed(160))
+                .add_modifier(Modifier::BOLD),
+            passed: Style::default()
+                .fg(Color::Indexed(16))
+                .bg(Color::Indexed(34))
+                .add_modifier(Modifier::BOLD),
+            warning: Style::default()
+                .fg(Color::Indexed(16))
+                .bg(Color::Indexed(178))
+                .add_modifier(Modifier::BOLD),
+            selected: Style::default()
+                .fg(Color::Indexed(231))
+                .bg(Color::Indexed(97)),
+            crashed: Style::default().fg(Color::Indexed(160)),
+            paused: Style::default().fg(Color::Indexed(178)),
+            heading: Style::default().add_modifier(Modifier::BOLD),
+        }
+    }
+}
+
 impl Viewer {
     /// `scenario_json` gives the node count; the report is the one run.
     pub fn new(title: String, scenario_json: &str, report: RunReport) -> Result<Viewer, String> {
@@ -192,7 +256,8 @@ impl Viewer {
     }
 
     fn draw_header(&self, frame: &mut Frame, area: Rect) {
-        let (banner, color) = match &self.outcome {
+        let theme = Theme::current();
+        let (banner, style) = match &self.outcome {
             Outcome::Violation {
                 invariant,
                 time,
@@ -200,39 +265,42 @@ impl Viewer {
                 ..
             } => (
                 format!(" VIOLATION of {invariant} at {}: {message}", seconds(*time)),
-                Color::Red,
+                theme.violation,
             ),
-            Outcome::Completed => (" passed: no invariant violated".to_string(), Color::Green),
+            Outcome::Completed => (" passed: no invariant violated".to_string(), theme.passed),
             Outcome::EventLimit => (
                 " hit the event limit (a livelock?), counted as a failure".to_string(),
-                Color::Yellow,
+                theme.warning,
             ),
         };
         let at = &self.entries[self.cursor];
         let lines = vec![
+            Line::from(vec![
+                Span::styled("☾ evocation", theme.accent),
+                Span::raw("  "),
+                Span::styled(self.title.clone(), theme.heading),
+            ]),
+            Line::from(Span::styled(banner, style)),
             Line::from(Span::styled(
-                self.title.clone(),
-                Style::default().add_modifier(Modifier::BOLD),
-            )),
-            Line::from(Span::styled(
-                banner,
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(color)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::from(format!(
-                "event {} of {} at {}",
-                self.cursor,
-                self.last(),
-                seconds(at.time)
+                format!(
+                    "event {} of {} at {}",
+                    self.cursor,
+                    self.last(),
+                    seconds(at.time)
+                ),
+                theme.muted,
             )),
         ];
         frame.render_widget(Paragraph::new(lines), area);
     }
 
     fn draw_timeline(&mut self, frame: &mut Frame, area: Rect) {
-        let block = Block::default().borders(Borders::ALL).title(" Timeline ");
+        let theme = Theme::current();
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.secondary)
+            .title_style(theme.accent)
+            .title(" Timeline ");
         let rows = block.inner(area).height as usize;
         self.page = rows.max(1);
         // Keep the cursor about a third of the way down.
@@ -256,10 +324,10 @@ impl Viewer {
                 );
                 let mut style = Style::default();
                 if Some(i) == violation {
-                    style = style.fg(Color::Red).add_modifier(Modifier::BOLD);
+                    style = theme.crashed.add_modifier(Modifier::BOLD);
                 }
                 if i == self.cursor {
-                    style = style.bg(Color::Yellow).fg(Color::Black);
+                    style = theme.selected;
                 }
                 ListItem::new(text).style(style)
             })
@@ -268,6 +336,7 @@ impl Viewer {
     }
 
     fn draw_nodes(&self, frame: &mut Frame, area: Rect) {
+        let theme = Theme::current();
         let rows = self.node_views().into_iter().enumerate().map(|(id, v)| {
             let status = if v.down {
                 "crashed"
@@ -283,8 +352,8 @@ impl Viewer {
                 .to_string();
             let fields = state.map(fields_of).unwrap_or_default();
             let style = match status {
-                "crashed" => Style::default().fg(Color::Red),
-                "paused" => Style::default().fg(Color::Yellow),
+                "crashed" => theme.crashed,
+                "paused" => theme.paused,
                 _ => Style::default(),
             };
             Row::new(vec![
@@ -304,11 +373,14 @@ impl Viewer {
                 Constraint::Min(10),
             ],
         )
-        .header(
-            Row::new(vec!["node", "status", "role", "state"])
-                .style(Style::default().add_modifier(Modifier::BOLD)),
-        )
-        .block(Block::default().borders(Borders::ALL).title(" Nodes "));
+        .header(Row::new(vec!["node", "status", "role", "state"]).style(theme.heading))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(theme.secondary)
+                .title_style(theme.accent)
+                .title(" Nodes "),
+        );
         frame.render_widget(table, area);
     }
 
@@ -322,8 +394,8 @@ impl Viewer {
                               v: violation   t: time (ms)   q: quit"
                 .to_string(),
         };
-        let style = Style::default().add_modifier(Modifier::REVERSED);
-        frame.render_widget(Paragraph::new(text).style(style), area);
+        let theme = Theme::current();
+        frame.render_widget(Paragraph::new(text).style(theme.secondary), area);
     }
 }
 

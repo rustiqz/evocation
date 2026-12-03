@@ -1,20 +1,70 @@
 /* Plain styles for the playground. */
+
 :root {
-  --fg: #1d2327;
-  --muted: #5f6b73;
-  --line: #d7dde1;
-  --panel: #f6f8f9;
-  --accent: #2557a7;
-  --bad: #b3261e;
-  --bad-bg: #fde7e5;
-  --now: #fff4c2;
-  --related: #fce4ef;
+  color-scheme: dark;
+  --bg: #090e1a;
+  --panel: #141b2b;
+  --surface: #1b2436;
+  --fg: #f2eadc;
+  --muted: #b9b1a5;
+  --line: #46516a;
+  --accent: #ff9d4d;
+  --accent-fill: #a94300;
+  --accent-text: #fffaf0;
+  --purple: #b99ad9;
+  --bad: #ff6b74;
+  --bad-bg: #381820;
+  --now: #3d351d;
+  --related: #38243e;
+  --notice-bg: #24213a;
+  --input-bg: #0f1625;
+  --diverge: #d29aef;
+  /* Side by side's first difference: text and dashed outline. At least
+     6.6:1 on every background it sits on (panel, event list, current,
+     related and violation rows). */
+  --side-diff: #4dd0e1;
+  --vignette: #000000;
   font-family: system-ui, sans-serif;
   color: var(--fg);
+  background: var(--bg);
 }
 
-body { max-width: 1200px; margin: 0 auto; padding: 1rem; line-height: 1.4; }
-h1 { margin-bottom: 0.25rem; }
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f3eadb;
+    --panel: #fffaf0;
+    --surface: #fffdf8;
+    --fg: #271e1a;
+    --muted: #655b53;
+    --line: #b8a994;
+    --accent: #963d00;
+    --accent-fill: #963d00;
+    --accent-text: #ffffff;
+    --purple: #70468d;
+    --bad: #a61e2a;
+    --bad-bg: #f8dfe1;
+    --now: #ffefad;
+    --related: #f2ddec;
+    --notice-bg: #eee3f3;
+    --input-bg: #ffffff;
+    --diverge: #702f88;
+    /* At least 4.59:1 on the same backgrounds (AA for text). */
+    --side-diff: #006f7a;
+  }
+}
+
+body { max-width: 1200px; margin: 0 auto; padding: 1rem; line-height: 1.4;
+  background:
+    radial-gradient(ellipse at 50% -10%, transparent 30%, color-mix(in srgb, var(--purple) 5%, transparent) 75%, color-mix(in srgb, var(--vignette) 14%, transparent) 100%),
+    var(--bg); }
+h1 { display: flex; align-items: baseline; gap: 0.4rem; margin-bottom: 0.15rem; }
+h1::after, h2::after { content: ""; display: block; height: 2px; margin-top: 0.18rem;
+  background: linear-gradient(90deg, var(--accent), transparent); }
+h1::after { flex: 1; max-width: 8rem; }
+.title-mark { width: 0.82em; height: 0.82em; flex: none; stroke: var(--accent); stroke-width: 1.6;
+  fill: none; }
+.tagline { margin: 0 0 0.55rem; color: var(--purple); font-weight: 600; letter-spacing: 0.01em; }
 h2 { margin: 0 0 0.5rem; font-size: 1.1rem; }
 h3 { margin: 0.75rem 0 0.25rem; font-size: 0.95rem; }
 code, .events, .faults, .nodes { font-family: ui-monospace, monospace; font-size: 0.85rem; }
@@ -23,7 +73,16 @@ code, .events, .faults, .nodes { font-family: ui-monospace, monospace; font-size
   padding: 0.75rem 1rem; margin: 0.75rem 0; }
 .row { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
 .row > * { min-width: 0; max-width: 100%; }
-input, select { max-width: 100%; }
+input, select { max-width: 100%; color: var(--fg); background: var(--input-bg); border: 1px solid var(--line);
+  border-radius: 4px; padding: 0.2rem 0.3rem; }
+input[type="checkbox"], input[type="range"] { accent-color: var(--accent-fill); }
+a { color: var(--accent); text-underline-offset: 0.15em; }
+a:visited { color: var(--purple); }
+button { color: var(--accent-text); background: var(--accent-fill); border: 1px solid var(--accent);
+  border-radius: 4px; }
+button:hover { filter: brightness(1.12); }
+button:disabled { color: var(--muted); background: var(--surface); border-color: var(--line); opacity: 1; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 /* minmax(0, 1fr): a column may shrink below its longest line, so long fault
    and event lines wrap instead of widening the page. */
 .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
@@ -43,8 +102,8 @@ button:disabled { cursor: default; }
 #slider { width: 100%; margin: 0.5rem 0; }
 
 .events { position: relative; list-style: none; margin: 0; padding: 0; max-height: 28rem; overflow-y: auto;
-  border: 1px solid var(--line); background: white; }
-.events li { padding: 0.1rem 0.4rem; border-bottom: 1px solid #eef1f3; cursor: pointer;
+  border: 1px solid var(--line); background: var(--surface); }
+.events li { padding: 0.1rem 0.4rem; border-bottom: 1px solid var(--line); cursor: pointer;
   white-space: pre-wrap; overflow-wrap: anywhere; }
 .events li.current { background: var(--now); }
 /* The selected entry's message or request: its other end. */
@@ -60,16 +119,16 @@ button:disabled { cursor: default; }
 .story { margin: 0.25rem 0; padding-left: 1.5rem; }
 .story li { margin: 0.2rem 0; }
 .story button { display: block; width: 100%; text-align: left; white-space: normal;
-  overflow-wrap: anywhere; background: white; border: 1px solid var(--line); border-radius: 4px; }
+  overflow-wrap: anywhere; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; }
 .story button:hover, .story button:focus-visible { border-color: var(--accent); }
-.story li.current button { background: var(--now); border-color: var(--accent); }
+.story li.current button { color: var(--fg); background: var(--now); border-color: var(--accent); }
 #scenario { width: 100%; }
 #scenario-panel .row label { flex: 1 1 100%; }
 
 .nodes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(14rem, 100%), 1fr)); gap: 0.5rem; }
-.node { background: white; border: 1px solid var(--line); border-radius: 4px; padding: 0.3rem 0.5rem; }
+.node { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 0.3rem 0.5rem; }
 .node .name { font-weight: 600; }
-.node.down { opacity: 0.55; border-style: dashed; }
+.node.down { color: var(--muted); border-style: dashed; }
 .node.involved { border-color: var(--cv-sel); box-shadow: 0 0 0 1px var(--cv-sel); }
 .node .flag { color: var(--bad); margin-left: 0.5rem; }
 .node dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.5rem; margin: 0.2rem 0 0; }
@@ -93,42 +152,42 @@ button:disabled { cursor: default; }
    Every colour is a variable, with a dark set below, so the view reads on a
    light or a dark background. */
 :root {
-  --cv-bg: #ffffff;
-  --cv-text: #1d2327;
+  --cv-bg: #fffdf8;
+  --cv-text: #271e1a;
   --cv-node-text: #ffffff;
-  --cv-link: #dfe4e8;
-  --cv-cut: #c62828;
-  --cv-msg: #1d2327;
-  --cv-drop: #e53935;
-  --cv-client: #5f6b73;
-  --cv-crashed: #a7b0b6;
-  --cv-paused: #e0a800;
-  --cv-role: #607d8b;              /* any role without its own colour */
-  --cv-leader: #2557a7;
-  --cv-candidate: #c2570c;
-  --cv-follower: #4f7c8a;
-  --cv-coordinator: #6b3fa0;
-  --cv-resource: #2e7d32;
-  --cv-locker: #00796b;
-  --cv-sel: #d81b60;               /* what the selected event involves */
+  --cv-link: #b8a994;
+  --cv-cut: #a61e2a;
+  --cv-msg: #271e1a;
+  --cv-drop: #c62836;
+  --cv-client: #655b53;
+  --cv-crashed: #9a9086;
+  --cv-paused: #705900;
+  --cv-role: #556b78;              /* any role without its own colour */
+  --cv-leader: #24599a;
+  --cv-candidate: #70468d;
+  --cv-follower: #376b79;
+  --cv-coordinator: #4e4c99;
+  --cv-resource: #35733a;
+  --cv-locker: #087468;
+  --cv-sel: #b31b64;               /* what the selected event involves */
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --cv-bg: #161b1f;
+    --cv-bg: #101727;
     --cv-text: #e3e8eb;
-    --cv-node-text: #0e1214;
-    --cv-link: #2c353b;
+    --cv-node-text: #090e1a;
+    --cv-link: #46516a;
     --cv-cut: #ff6b6b;
     --cv-msg: #f1f4f6;
     --cv-drop: #ff5252;
     --cv-client: #9aa7ae;
-    --cv-crashed: #4a5358;
+    --cv-crashed: #50596a;
     --cv-paused: #ffd54f;
     --cv-role: #90a4ae;
     --cv-leader: #82b1ff;
-    --cv-candidate: #ffab70;
+    --cv-candidate: #c7a2e2;
     --cv-follower: #8fc1cc;
-    --cv-coordinator: #c39bff;
+    --cv-coordinator: #a8b0ff;
     --cv-resource: #81c784;
     --cv-locker: #4dd0c1;
     --cv-sel: #ff80ab;
@@ -192,18 +251,18 @@ button:disabled { cursor: default; }
 .finds { margin: 0.25rem 0; padding-left: 1.5rem; }
 .finds li { margin: 0.2rem 0; }
 .finds button { display: block; width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere;
-  background: white; border: 1px solid var(--line); border-radius: 4px; }
+  color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; }
 .finds button:hover, .finds button:focus-visible { border-color: var(--accent); }
 .snapshot { color: var(--bad); }
 
 /* ----- linked panes, the guided tour and links (R7.3, R7.5, R7.6) ----- */
 /* The hovered node's state, under the cluster view. */
 .hover { display: block; max-width: 28rem; margin: 0.25rem auto; min-height: 2rem; }
-.tour { margin: 0.5rem 0; padding: 0.5rem 0.75rem; background: white; border: 1px solid var(--accent);
+.tour { margin: 0.5rem 0; padding: 0.5rem 0.75rem; background: var(--surface); border: 1px solid var(--accent);
   border-radius: 6px; scroll-margin-top: 0.5rem; }
 .tour p { margin: 0.4rem 0 0; }
 .notice { margin: 0.75rem 0; padding: 0.5rem 1rem; border: 1px solid var(--accent); border-radius: 6px;
-  background: #eaf1fb; overflow-wrap: anywhere; }
+  background: var(--notice-bg); overflow-wrap: anywhere; }
 .notice p, .notice ul { margin: 0 0 0.4rem; }
 
 /* ----- fault editing (R7.8) ----- */
@@ -213,16 +272,25 @@ button:disabled { cursor: default; }
   border-bottom: 1px solid var(--line); }
 .edit-faults input { font: inherit; }
 /* The first entry where an edited run differs from the run before it. */
-:root { --diverge: #8e24aa; }
 .marker.diverge { background: var(--diverge); width: 8px; margin-left: -4px; }
 .events li.diverge { outline: 2px dashed var(--diverge); outline-offset: -2px; }
 .diverge-text { color: var(--diverge); font-weight: 600; }
 
+/* One restrained motion cue: the violation banner settles after appearing. */
+.error:not([hidden]) { animation: violation-glow 700ms ease-out 1; }
+@keyframes violation-glow {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--bad) 55%, transparent); }
+  55% { box-shadow: 0 0 0.9rem 0.15rem color-mix(in srgb, var(--bad) 30%, transparent); }
+  100% { box-shadow: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .error:not([hidden]) { animation: none; }
+}
+
 /* ----- side by side (R7.4) -----
    New classes only: the other variant's run next to the run on show, and
-   the first entry where their traces differ. */
-:root { --side-diff: #00838f; }
-@media (prefers-color-scheme: dark) { :root { --side-diff: #4dd0e1; } }
+   the first entry where their traces differ. Its colour, --side-diff, is a
+   theme token at the top. */
 .side-block { margin-top: 0.75rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
 .side-events { max-height: 18rem; }
 .side-text { color: var(--side-diff); }
