@@ -1,0 +1,38 @@
+# sudoers entry for `evocation real` (design 23): the partition and netem
+# faults. It allows exactly the iptables and tc commands the driver runs
+# through `sudo -n`, and nothing else; the driver itself never runs as root.
+#
+# Install on the droplet (Ubuntu 24.04, sudo 1.9.15; regular expressions
+# need sudo 1.9.10 or later), for a user who runs real-cluster runs:
+#
+#   sudo groupadd --system evocation-real
+#   sudo usermod -aG evocation-real "$USER"      # then log in again
+#   sudo install -m 0440 -o root -g root ops/real-sudoers /etc/sudoers.d/evocation-real
+#   sudo visudo -c
+#
+# Never add the farm's user `farm` to the group. The paths are Ubuntu's;
+# check them with `command -v iptables tc` elsewhere.
+#
+# What the commands can do, all on the loopback interface only:
+# - iptables: create, flush and delete the chain EVOCATION, jump to it from
+#   INPUT for `lo`, and append DROP rules for one TCP port to it. A user of
+#   this entry can block loopback ports, nothing more.
+# - tc: put a prio qdisc with a netem band on `lo` (delay up to 9999 ms,
+#   loss up to 99 %), send ports to it with u32 filters, and remove both.
+#
+# The arguments are matched as one string against each regular expression
+# (POSIX extended, anchored with ^ and $), so no other argument can slip in.
+
+Cmnd_Alias EVOCATION_IPTABLES = \
+    /usr/sbin/iptables ^-w -[NFX] EVOCATION$, \
+    /usr/sbin/iptables ^-w -[CID] INPUT -i lo -j EVOCATION$, \
+    /usr/sbin/iptables ^-w -A EVOCATION -p tcp --[ds]port [0-9]{1,5} -j DROP$
+
+Cmnd_Alias EVOCATION_TC = \
+    /usr/sbin/tc ^qdisc replace dev lo root handle 1: prio bands 4$, \
+    /usr/sbin/tc ^qdisc replace dev lo parent 1:4 handle 40: netem delay [0-9]{1,4}ms [0-9]{1,4}ms loss [0-9]{1,2}$, \
+    /usr/sbin/tc ^filter add dev lo parent 1: protocol ip prio 1 u32 match ip [ds]port [0-9]{1,5} 0xffff flowid 1:4$, \
+    /usr/sbin/tc ^filter del dev lo parent 1: prio 1$, \
+    /usr/sbin/tc ^qdisc del dev lo root$
+
+%evocation-real ALL = (root) NOPASSWD: EVOCATION_IPTABLES, EVOCATION_TC
