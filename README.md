@@ -209,7 +209,7 @@ web/                WASM wrapper and the static playground (web/static/)
 - **The `AppSpec` boundary.** Each app is generic inside: its own node, message and request types. It hands the front ends an `AppSpec` of plain functions over scenario JSON: `generate`, `generate_swarm`, `run`, `check` and `shrink`. The CLI and the web call the same functions.
 - **The trace** records every event (sends, deliveries, drops, timers, faults, disk operations, node state snapshots) and is written as JSON lines. Its hash is the FNV-1a hash of those lines, a short fingerprint of the whole run.
 - **The CLI and WASM agree.** `web/compare.mjs` runs on every pull request in CI. It checks that the browser build and the CLI give the same outcome and trace hash for every variant of both apps on seeds 0..199 plus 453. It also checks that they produce the same shrunk scenarios for the pinned seeds, and that every gallery file replays identically in both.
-- **The playground** (`web/static/`) is plain HTML, CSS and JavaScript over the WASM build, with hunt and shrink in a Web Worker. It is deployed to GitHub Pages and needs no server.
+- **The playground** (`web/static/`) is plain HTML, CSS and JavaScript over the WASM build, with hunt and shrink in a Web Worker. It is deployed to GitHub Pages and needs no server. A "Swarm mode" checkbox applies to Hunt, Run and Shrink. The Hunt farm panel shows what the farm (`ops/README.md`) has found, and a click on a find replays it in swarm mode. If the farm's data cannot be fetched within 5 s, the panel shows the snapshot bundled with the site.
 
 ## Determinism rules
 

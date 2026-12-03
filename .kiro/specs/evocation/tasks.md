@@ -273,7 +273,7 @@ repository `rustiqz/evocation-data` (public, empty). Two branches.
       local farm smoke test in `check.sh` (R8.1, R8.2, R8.4)
 - [ ] Deploy (user): install on the droplet, add the deploy key to the data
       repository, start the timer; first `farm.json` published
-- [ ] `feat/m8-panel`: swarm in the playground's `hunt` and `run` (R7.9);
+- [x] `feat/m8-panel`: swarm in the playground's `hunt` and `run` (R7.9);
       farm panel with age, totals, recent finds, click to replay; bundled
       `farm-snapshot.json` (R8.3)
 
