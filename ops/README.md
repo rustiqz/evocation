@@ -84,6 +84,49 @@ file exists, every tick exits at once and changes nothing. To resume:
 sudo rm /var/lib/evocation-farm/pause
 ```
 
+## Real-cluster runs with network faults
+
+`evocation real` (design 23) needs no root for pauses and crashes. Its
+`partition` and `netem` faults run iptables and tc commands on the loopback
+interface, each through `sudo -n`, and `real-sudoers` allows exactly those
+commands. The driver itself refuses to run as root. To allow them for one
+user on the droplet (Ubuntu 24.04; sudo 1.9.10 or later reads the file's
+regular expressions):
+
+```sh
+sudo groupadd --system evocation-real
+sudo usermod -aG evocation-real "$USER"     # then log in again
+sudo install -m 0440 -o root -g root ~/evocation-ops/real-sudoers /etc/sudoers.d/evocation-real
+sudo visudo -c
+sudo -n -l /usr/sbin/tc qdisc del dev lo root   # prints the command if allowed
+```
+
+Never add the user `farm`: the farm needs no root. Pause the farm first (see
+above), then for example:
+
+```sh
+evocation real --app raft-kv --duration 60 --nemesis all --out record.json
+EVOCATION_REAL_ROOT=1 cargo test -p evocation-cli --test real   # from a checkout
+```
+
+What the commands can do: create, flush and delete the iptables chain
+`EVOCATION`, jump to it from `INPUT` for `lo`, and add DROP rules for single
+TCP ports to it; put a `prio` qdisc with a `netem` band on `lo`, filter ports
+into it, and remove both. So the group can block or slow loopback ports, and
+nothing else. A run removes its rules when it ends, on an error and on
+Ctrl-C. A run killed with SIGKILL leaves them, and the next run clears them.
+To clear them by hand:
+
+```sh
+sudo iptables -w -F EVOCATION
+sudo tc qdisc del dev lo root
+```
+
+Without the entry, a run with `partition` or `netem` stops before it starts
+and names this file. `check.sh` checks the file's syntax with `visudo -c`.
+`real-sudoers.test.mjs` runs the driver with a fake sudo that logs every
+command, and checks that each command matches one of the file's rules.
+
 ## Logs and state
 
 ```sh

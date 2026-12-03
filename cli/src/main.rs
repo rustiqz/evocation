@@ -118,27 +118,36 @@ enum Command {
     },
     /// Run the app on a real cluster: one process per node on 127.0.0.1.
     ///
-    /// Each node is an `evocation real-node` process with its own TCP port,
-    /// the monotonic clock and a disk file that is fsynced and renamed. The
-    /// nemesis pauses nodes (SIGSTOP/SIGCONT) and crashes them (SIGKILL, then
-    /// a restart on the same disk); no root needed. Unix only. At the end the
-    /// app's own check judges the run. Exit 0 if it holds, 1 if not.
+    /// Each node is an `evocation real-node` process with one TCP port per
+    /// link, the monotonic clock and a disk file that is fsynced and renamed.
+    /// For raft-kv an `evocation real-client` process sends the workload and
+    /// records the history. The nemesis pauses nodes (SIGSTOP/SIGCONT),
+    /// crashes them (SIGKILL, then a restart on the same disk), and with
+    /// sudo partitions them (iptables) and slows their links (tc netem).
+    /// Linux. At the end the app's own check judges the run: no-stale-write
+    /// for lock-service, linearizability for raft-kv. Exit 0 if it holds, 1
+    /// if not.
     Real {
         #[command(flatten)]
         target: Target,
         /// How long to run, in seconds (1 to 3600).
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3600))]
         duration: u64,
-        /// Faults to inject: holder (pause the lock holder past its lease right
-        /// after its lease check), random (pause or crash a random node every
-        /// 0.5 to 2 s), both, or none.
-        #[arg(long, default_value = "both")]
-        nemesis: String,
+        /// Faults to inject: none, or a comma list of holder (pause the lock
+        /// holder past its lease right after its lease check), pause, crash,
+        /// partition and netem; every 0.5 to 2 s one of the random kinds hits.
+        /// Shorthands: random = pause,crash; both = holder,pause,crash; all =
+        /// pause,crash,partition,netem. partition and netem run iptables and
+        /// tc through `sudo -n` (see ops/real-sudoers). Default: both for
+        /// lock-service, random for raft-kv.
+        #[arg(long)]
+        nemesis: Option<String>,
         /// Keys the nodes' randomness and the random nemesis.
         #[arg(long, default_value_t = 0)]
         seed: u64,
-        /// First port on 127.0.0.1 (node i listens on PORT + i). Default: free
-        /// ports chosen by the system.
+        /// First of n * n ports on 127.0.0.1, one per link (node x accepts
+        /// peer y on PORT + x * n + y, clients on PORT + x * n + x). Default:
+        /// free ports chosen by the system.
         #[arg(long)]
         port: Option<u16>,
         /// Write the run record here, as JSON: faults, history and verdict.
@@ -154,7 +163,7 @@ enum Command {
         variant: String,
         #[arg(long)]
         id: u32,
-        /// Every node's port, by id, comma separated.
+        /// Every link's port, row by row, comma separated.
         #[arg(long, value_delimiter = ',')]
         ports: Vec<u16>,
         #[arg(long)]
@@ -163,6 +172,16 @@ enum Command {
         seed: u64,
         #[arg(long)]
         incarnation: u64,
+    },
+    /// The client process of `evocation real` (started by it, not by hand).
+    #[command(hide = true)]
+    RealClient {
+        #[arg(long)]
+        app: String,
+        #[arg(long, value_delimiter = ',')]
+        ports: Vec<u16>,
+        #[arg(long)]
+        seed: u64,
     },
     /// Serve the commands to AI agents over MCP (Model Context Protocol).
     ///
@@ -370,7 +389,11 @@ fn execute(command: Command, out: &mut Out) -> Result<Exit, String> {
                 app: app.name.to_string(),
                 variant,
                 duration: std::time::Duration::from_secs(duration),
-                nemesis: evocation_real::Nemesis::parse(&nemesis)?,
+                nemesis: evocation_real::Nemesis::parse(
+                    nemesis
+                        .as_deref()
+                        .unwrap_or(evocation_real::default_nemesis(app.name)),
+                )?,
                 seed,
                 port,
                 program: std::env::current_exe()
@@ -397,6 +420,10 @@ fn execute(command: Command, out: &mut Out) -> Result<Exit, String> {
                 incarnation,
             };
             evocation_real::run_node(&args).map(|()| Exit::Clean)
+        }
+        Command::RealClient { app, ports, seed } => {
+            let args = evocation_real::ClientArgs { app, ports, seed };
+            evocation_real::run_client(&args).map(|()| Exit::Clean)
         }
         Command::Tui {
             target,
@@ -445,22 +472,26 @@ fn real_command(
 ) -> Result<Exit, String> {
     say!(
         out,
-        "{} ({}) on a real cluster for {} s, nemesis {:?}",
+        "{} ({}) on a real cluster for {} s, nemesis {}",
         options.app,
         options.variant,
         options.duration.as_secs(),
-        options.nemesis
+        options.nemesis.name()
     );
     let record = evocation_real::run(options)?;
     let count = |kind: &str| record.faults.iter().filter(|f| f.kind == kind).count();
     say!(
         out,
-        "{} processes on 127.0.0.1 ports {:?}; faults: {} pauses, {} crashes; {} events recorded",
+        "{} node processes on 127.0.0.1, {} ports from {}; faults: {} pauses, {} crashes, {} partitions, {} netem; {} events recorded, {} client operations",
         record.nodes,
-        record.ports,
+        record.ports.len(),
+        record.ports.iter().min().copied().unwrap_or(0),
         count("pause"),
         count("crash"),
-        record.history.len()
+        count("partition"),
+        count("netem"),
+        record.history.len(),
+        record.client_ops.len()
     );
     let verdict = &record.verdict;
     let held = if verdict.ok { "holds" } else { "VIOLATED" };

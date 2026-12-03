@@ -551,6 +551,14 @@ fn shrink(variant: &str, scenario_json: &str) -> Result<String, String> {
     serde_json::to_string(&small).map_err(|e| e.to_string())
 }
 
+/// Build the servers of `variant` for a runtime outside the simulator (the
+/// real cluster, R9.1). `amnesia`, `lying-fsync` and `rollback` build correct
+/// servers: their bugs are faults of the environment.
+pub fn node_factory(variant: &str) -> Result<impl Fn(NodeId, &[NodeId]) -> RaftNode, String> {
+    let bugs = bugs_of(variant)?;
+    Ok(move |id, peers: &[NodeId]| RaftNode::new(id, peers, bugs))
+}
+
 pub fn app() -> AppSpec {
     AppSpec {
         name: "raft-kv",

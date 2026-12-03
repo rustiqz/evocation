@@ -9,6 +9,15 @@ cargo build --target wasm32-unknown-unknown -p evocation-core -p lock-service -p
 # The hunt farm's scripts: syntax, and shellcheck where it is installed.
 for script in ops/*.sh; do bash -n "$script"; done
 if command -v shellcheck > /dev/null; then shellcheck ops/*.sh; fi
+# The real cluster's sudoers entry must parse (design 23). No root needed.
+if [ "${EVOCATION_REAL_ROOT:-}" != 1 ]; then
+  echo "check.sh: real-cluster partition and netem faults skipped (they need sudo; set EVOCATION_REAL_ROOT=1, see ops/README.md)"
+fi
+if command -v visudo > /dev/null; then
+  visudo -c -f ops/real-sudoers
+else
+  echo "check.sh: visudo not found; skipping the ops/real-sudoers syntax check"
+fi
 # The farm's systemd units: valid, and the service hardened (design 22). The
 # service's ExecStart only exists once installed, so verify a copy that runs
 # /bin/true instead.

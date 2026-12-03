@@ -1,19 +1,29 @@
-//! R9.6 on a real cluster: `evocation real` runs lock-service as five OS
+//! R9.6 on a real cluster: `evocation real` runs an app as five OS
 //! processes over TCP on 127.0.0.1, with real pauses and crashes.
 //!
-//! - buggy: pausing the lock holder past its lease gives a real stale write;
+//! - lock-service buggy: pausing the lock holder past its lease gives a real
+//!   stale write;
 //! - fenced: the same fault happens (a stale write is rejected), and the
-//!   verdict holds;
-//! - fenced with crashes and restarts as well: still holds.
+//!   verdict holds; with crashes and restarts as well, it still holds;
+//! - raft-kv correct under pauses and crashes: its client's history is
+//!   linearizable; figure-8 reports a verdict;
+//! - the driver cleans up: killed with SIGKILL during a pause it leaves no
+//!   process behind; stopped with SIGINT it also deletes its run directory;
+//! - partition and netem need sudo: refused, the run fails with a clear
+//!   message. The real ones run only with `EVOCATION_REAL_ROOT=1` (and sudo
+//!   allowed); otherwise that test says why it skipped.
 //!
 //! Real time is not deterministic. Each run takes 6 to 8 s, and a run that
 //! did not meet its timing condition is tried again, up to 3 times, so a
-//! busy machine retries instead of failing. Linux only (signals via `kill`).
+//! busy machine retries instead of failing. A violation of a correct variant
+//! is never retried. Linux only (signals via `kill`, `setpriv`).
 #![cfg(target_os = "linux")]
 
 use serde_json::Value;
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const ATTEMPTS: u32 = 3;
 
@@ -72,15 +82,33 @@ fn faults(record: &Value, kind: &str) -> usize {
 
 /// The record's shape (R9.5), checked on every run.
 fn check_record(record: &Value, variant: &str) {
-    assert_eq!(record["app"], "lock-service");
+    check_record_of(record, "lock-service", variant);
+    assert_eq!(record["verdict"]["invariant"], "no-stale-write");
+    assert_eq!(record["client_ops"].as_array().unwrap().len(), 0);
+}
+
+fn check_record_of(record: &Value, app: &str, variant: &str) {
+    assert_eq!(record["app"], app);
     assert_eq!(record["variant"], variant);
     assert_eq!(record["nodes"], 5);
+    assert_eq!(record["ports"].as_array().unwrap().len(), 25);
     assert!(record["duration_ms"].as_u64().unwrap() >= 6000);
     assert!(record["history"].as_array().unwrap().len() > 100);
     for fault in record["faults"].as_array().unwrap() {
-        assert!(fault["at_us"].is_u64() && fault["node"].is_u64(), "{fault}");
+        assert!(fault["at_us"].is_u64(), "{fault}");
+        assert!(!fault["nodes"].as_array().unwrap().is_empty(), "{fault}");
     }
-    assert_eq!(record["verdict"]["invariant"], "no-stale-write");
+}
+
+/// Answered raft-kv operations other than `NotLeader`.
+fn answered(record: &Value) -> usize {
+    record["client_ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|op| op["returned"].is_object())
+        .filter(|op| op["returned"]["response"].get("NotLeader").is_none())
+        .count()
 }
 
 #[test]
@@ -196,10 +224,18 @@ fn bad_input_is_a_usage_error() {
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
     };
-    let (code, stderr) = run(&["real", "--app", "raft-kv", "--duration", "1"]);
+    let (code, stderr) = run(&[
+        "real",
+        "--app",
+        "raft-kv",
+        "--variant",
+        "amnesia",
+        "--duration",
+        "1",
+    ]);
     assert_eq!(code, 2);
     assert!(
-        stderr.contains("raft-kv does not run on a real cluster yet"),
+        stderr.contains("breaks the environment, which only the simulator does"),
         "{stderr}"
     );
     let (code, stderr) = run(&[
@@ -215,4 +251,238 @@ fn bad_input_is_a_usage_error() {
     assert!(stderr.contains("unknown nemesis 'chaos'"), "{stderr}");
     let (code, _) = run(&["real", "--app", "lock-service", "--duration", "0"]);
     assert_eq!(code, 2);
+}
+
+#[test]
+fn raft_kv_correct_stays_linearizable_through_pauses_and_crashes() {
+    for attempt in 1..=ATTEMPTS {
+        let seed = attempt.to_string();
+        let run = real(
+            "raft-correct",
+            &[
+                "--app",
+                "raft-kv",
+                "--duration",
+                "8",
+                "--nemesis",
+                "random",
+                "--seed",
+                &seed,
+            ],
+        );
+        check_record_of(&run.record, "raft-kv", "correct");
+        // Never violated, whatever the timing.
+        assert_eq!(run.code, 0, "{}", run.stdout);
+        assert_eq!(run.record["verdict"]["invariant"], "linearizability");
+        assert!(
+            run.stdout.contains("verdict: linearizability holds"),
+            "{}",
+            run.stdout
+        );
+        // Ops are numbered in invocation order, from 0, without gaps.
+        let ops = run.record["client_ops"].as_array().unwrap();
+        for (i, op) in ops.iter().enumerate() {
+            assert_eq!(op["op"].as_u64(), Some(i as u64), "{op}");
+        }
+        let hit = faults(&run.record, "pause") + faults(&run.record, "crash");
+        if hit >= 1 && answered(&run.record) >= 50 {
+            return;
+        }
+        eprintln!("attempt {attempt}: {hit} faults, too few answers; retrying");
+    }
+    panic!("raft-kv made no progress under faults in {ATTEMPTS} attempts");
+}
+
+#[test]
+fn raft_kv_figure_8_reports_a_verdict() {
+    let run = real(
+        "raft-figure-8",
+        &[
+            "--app",
+            "raft-kv",
+            "--variant",
+            "figure-8",
+            "--duration",
+            "6",
+        ],
+    );
+    check_record_of(&run.record, "raft-kv", "figure-8");
+    let invariant = run.record["verdict"]["invariant"].as_str().unwrap();
+    assert!(invariant.starts_with("linearizability"), "{invariant}");
+    assert_eq!(run.code == 0, run.record["verdict"]["ok"] == true);
+}
+
+/// The rest of a driver's stderr, still being read.
+type Lines = std::io::Lines<BufReader<std::process::ChildStderr>>;
+
+/// A driver started by `start_until_pause`.
+struct Started {
+    driver: std::process::Child,
+    dir: PathBuf,
+    /// Its port lock file.
+    lock: PathBuf,
+    /// The five nodes and the client.
+    pids: Vec<u32>,
+    /// The rest of its stderr.
+    lines: Lines,
+}
+
+/// Start `evocation real` for 30 s with `nemesis` and wait for its first
+/// pause.
+fn start_until_pause(nemesis: &str) -> Started {
+    let mut driver = Command::new(env!("CARGO_BIN_EXE_evocation"))
+        .args(["real", "--app", "raft-kv", "--duration", "30"])
+        .args(["--nemesis", nemesis])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(driver.stderr.take().unwrap()).lines();
+    let mut dir = None;
+    let mut lock = None;
+    let mut pids = Vec::new();
+    for line in lines.by_ref().map_while(Result::ok) {
+        if let Some(path) = line.strip_prefix("real: run directory ") {
+            dir = Some(PathBuf::from(path));
+        }
+        if let Some(path) = line.split("(lock file ").nth(1) {
+            lock = Some(PathBuf::from(path.trim_end_matches(')')));
+        }
+        if let Some(pid) = line.split("(pid ").nth(1) {
+            pids.push(pid.trim_end_matches(')').parse().unwrap());
+        }
+        if line.contains(" pause [") {
+            break;
+        }
+    }
+    // Five nodes and the client.
+    assert_eq!(pids.len(), 6, "{pids:?}");
+    Started {
+        driver,
+        dir: dir.expect("a run directory"),
+        lock: lock.expect("a lock file"),
+        pids,
+        lines,
+    }
+}
+
+/// True if `pid` is gone (or a zombie, which is dead and only waits to be
+/// reaped).
+fn gone(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(_) => true,
+        Ok(stat) => stat
+            .rsplit(')')
+            .next()
+            .is_some_and(|rest| rest.trim_start().starts_with('Z')),
+    }
+}
+
+/// Wait up to about 5 s (250 checks, 20 ms apart) for every pid to go.
+fn wait_until_gone(pids: &[u32]) {
+    for _ in 0..250 {
+        if pids.iter().all(|&p| gone(p)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("still running: {pids:?}");
+}
+
+fn have_setpriv() -> bool {
+    Command::new("setpriv")
+        .args(["--pdeathsig", "KILL", "true"])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[test]
+fn killing_the_driver_during_a_pause_leaves_no_process() {
+    if !have_setpriv() {
+        eprintln!("skipped: setpriv --pdeathsig is not available here");
+        return;
+    }
+    let Started {
+        mut driver,
+        dir,
+        lock,
+        pids,
+        ..
+    } = start_until_pause("pause");
+    // SIGKILL: the driver cannot clean up; the kernel kills its children,
+    // the paused one too.
+    driver.kill().unwrap();
+    driver.wait().unwrap();
+    wait_until_gone(&pids);
+    // Nobody could delete the directory and the lock file; this test does.
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_file(lock);
+}
+
+#[test]
+fn sigint_during_a_pause_stops_everything_and_deletes_the_run_directory() {
+    let Started {
+        mut driver,
+        dir,
+        lock,
+        pids,
+        lines,
+    } = start_until_pause("pause");
+    assert!(dir.is_dir());
+    let status = Command::new("kill")
+        .args(["-INT", &driver.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let rest: String = lines.map_while(Result::ok).collect::<Vec<_>>().join("\n");
+    let code = driver.wait().unwrap().code();
+    assert_eq!(code, Some(2), "{rest}");
+    assert!(rest.contains("stopped by SIGINT"), "{rest}");
+    wait_until_gone(&pids);
+    assert!(!dir.exists(), "{} is still there", dir.display());
+    assert!(!lock.exists(), "{} is still there", lock.display());
+}
+
+#[test]
+fn network_faults_without_sudo_fail_with_a_clear_message() {
+    // `false` stands in for a sudo that refuses.
+    let out = Command::new(env!("CARGO_BIN_EXE_evocation"))
+        .args(["real", "--app", "raft-kv", "--duration", "1"])
+        .args(["--nemesis", "partition"])
+        .env("EVOCATION_SUDO", "false")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("through `sudo -n`"), "{stderr}");
+    assert!(stderr.contains("ops/real-sudoers"), "{stderr}");
+    assert!(!stderr.contains("node 0 started"), "{stderr}");
+}
+
+/// Partitions and netem for real: only with `EVOCATION_REAL_ROOT=1` and
+/// sudo allowed to run the commands (see ops/real-sudoers).
+#[test]
+fn raft_kv_correct_holds_through_partitions_and_netem() {
+    if std::env::var("EVOCATION_REAL_ROOT").as_deref() != Ok("1") {
+        eprintln!(
+            "skipped: set EVOCATION_REAL_ROOT=1 to run the partition and netem faults \
+             (they need sudo for iptables and tc, see ops/real-sudoers)"
+        );
+        return;
+    }
+    let run = real(
+        "raft-root",
+        &[
+            "--app",
+            "raft-kv",
+            "--duration",
+            "12",
+            "--nemesis",
+            "partition,netem",
+        ],
+    );
+    check_record_of(&run.record, "raft-kv", "correct");
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert!(faults(&run.record, "partition") + faults(&run.record, "netem") >= 1);
+    assert!(answered(&run.record) >= 50);
 }

@@ -9,5 +9,6 @@ license.workspace = true
 [dependencies]
 evocation-core.workspace = true
 lock-service = { path = "../apps/lock-service" }
+raft-kv = { path = "../apps/raft-kv" }
 serde.workspace = true
 serde_json.workspace = true

@@ -291,8 +291,13 @@ Requirements R9.x, design section 23.
       nemesis (pause and crash/restart; no root), run records; lock-service
       buggy shows a real stale write, fenced does not (R9.1-R9.6); simulator
       outputs, `hunt --all --json` and compare.mjs unchanged
-- [ ] `feat/m9-real-raft`: raft-kv on the real cluster, run records published
-      and shown in the playground
+- [x] `feat/m9-real-raft`: raft-kv on the real cluster with a client process
+      and the linearizability verdict; nemesis partitions (iptables) and
+      delay/loss (tc netem) through `sudo -n`, `ops/real-sudoers`; nodes
+      die with the driver (`setpriv --pdeathsig`), run directory removed
+      on every handled exit (R9.3-R9.6); simulator outputs unchanged
+- [ ] `feat/m9-real-publish` (follow-up): publish real-run records like farm
+      results and show them in the playground (R9.5)
 
 ## Submit (Dec 3) - branch `feat/release`
 - [x] README: what, why, live URL, quickstart, architecture, determinism rules,
@@ -334,3 +339,23 @@ Not part of the submission. Order of priority.
 - [ ] M19 Fault model: partial partitions, disk latency and errors, clock
       drift (R19.x)
 - [ ] M20 Trust: guarantees, golden hashes, fuzzing (R20.x)
+
+### Follow-ups found during the build (Dec 3 reviews)
+Smaller than a milestone. Each is a known gap, not a bug that breaks a release.
+- [ ] MCP (M21), from the real Kiro session in KIRO.md:
+      a filter for `trace_window` (by event kind, node or text), so finding
+      a fault takes one call, not guesses at indexes; a way to save a shrunk
+      scenario to a file, so later calls can pass `file` instead of the
+      whole JSON; and after a shrink, a report of which faults the violation
+      needs (dropping any one of them makes the run pass)
+- [ ] Real runtime (M9): publish run records to the data repository and
+      show them in a playground panel, as the farm does (R9.5)
+- [ ] Real runtime: an `isolate-leader` nemesis (cut the current leader off past an election), so stale-reads shows a real stale read
+- [ ] Hunt farm (M8): the state check accepts a finds file holding two JSON
+      values (the variant then appears twice in farm.json) and a cursor of
+      20 or more digits (bash arithmetic overflows); both need a hand edit
+      to happen. farm.json's `build` names the first commit that built the
+      binary, since an unchanged binary is not reinstalled.
+- [ ] Playground (M7): a shareable link whose run fails applies its `t` to
+      the run already on show; if the browser kills the worker without an
+      event, the job waits until Stop.

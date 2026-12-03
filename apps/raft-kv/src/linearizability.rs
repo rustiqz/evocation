@@ -85,7 +85,7 @@ fn key(req: &Request) -> &str {
 }
 
 /// One operation, numbered (its `RequestId::op`) so a report can name it.
-pub(crate) type NumberedOp = (u64, Operation<Request, Response>);
+pub type NumberedOp = (u64, Operation<Request, Response>);
 
 /// The operations to check: everything except `NotLeader` answers.
 pub(crate) fn operations<'a>(
@@ -217,6 +217,19 @@ pub(crate) fn check_history<'a>(
 ) -> Result<(), (&'static str, String)> {
     let mut budget = BUDGET;
     check_operations(&operations(history), &mut budget)
+}
+
+/// A client history recorded outside the simulator (the real cluster's
+/// client process, R9.3): each operation with its number. Same rules as
+/// [`check_history`]: `NotLeader` answers are left out, pending operations
+/// pruned, the same budget.
+pub fn check_real(ops: Vec<NumberedOp>) -> Result<(), (&'static str, String)> {
+    let ops: Vec<NumberedOp> = ops
+        .into_iter()
+        .filter(|(_, op)| !matches!(op.returned, Some((_, Response::NotLeader { .. }))))
+        .collect();
+    let mut budget = BUDGET;
+    check_operations(&ops, &mut budget)
 }
 
 /// A violation report: the longest valid order found, then the answered
