@@ -110,6 +110,20 @@ Each tool takes `app`, an optional `variant` and one source: `seed` (with option
 
 Kiro picks the server up from `.kiro/settings/mcp.json`, which runs `cargo run --release -q -p evocation-cli -- mcp` from the repository root. Paths in `file` are relative to that root. The tests in `cli/tests/mcp.rs` start the binary, speak to it over its stdin and stdout, and compare its answers with the CLI's output.
 
+## Real cluster
+
+The same lock-service code also runs on a real cluster. Each node is its own OS process with its own TCP port on 127.0.0.1, the monotonic clock, and a disk file that is fsynced and renamed into place. Nothing needs root, but it is Unix only.
+
+```
+evocation real --app lock-service --variant buggy --duration 8 --nemesis holder --out record.json
+```
+
+- **The nemesis** injects real faults. `holder` pauses a locker (SIGSTOP, then SIGCONT 1 s later) right after it passes its lease check; that is past its lease, so another locker takes the lock. `random` pauses or crashes a random node every 0.5 to 2 s; a crash is SIGKILL, then a new process on the same disk. `both` is the default.
+- **The verdict** comes from the app's own no-stale-write check, run on the resource's disk file at the end. Exit code 1 means it failed.
+- **The record** (`--out`) is JSON. It holds every fault with its time, every event the nodes reported (history) and the verdict.
+
+On a run checked event by event, the holder nemesis paused n3 at 0.229 s, just after n3 passed its lease check for token 1. Lockers n4 and n2 then took tokens 2 to 6 and wrote them. n3 resumed at 1.237 s and wrote token 1; buggy accepted it: "resource accepted token 1 after token 6". Fenced meets the same fault and rejects the write ("rejected stale write, token 1 (highest 5)"). `cli/tests/real.rs` checks both (Linux only). raft-kv, partitions (iptables) and network delay (tc netem) come next.
+
 ## The two apps
 
 Both apps are built on the same core, in separate folders: `apps/lock-service` and `apps/raft-kv`. Each has variants: versions of the same app with one rule broken, or run in a broken environment. The counts below are failing seeds out of 0..499, from `evocation run` on this build.
@@ -200,7 +214,8 @@ core/               evocation-core: simulator, network, disk, faults, invariants
                     trace, shrinker, linearizability checker
 apps/lock-service/  lease lock with fencing tokens (depends on core, serde, serde_json)
 apps/raft-kv/       Raft key-value store (depends on core, serde, serde_json)
-cli/                the evocation command (the only crate with files and threads)
+cli/                the evocation command (files, threads, the terminal viewer, MCP)
+real/               evocation-real: an app on a real cluster (processes, TCP, disk files)
 web/                WASM wrapper and the static playground (web/static/)
 .kiro/              specs and steering
 ```
@@ -229,7 +244,7 @@ Same scenario plus same build gives a byte-identical trace. To keep that promise
 
 - **Wrong code that random faults never reach.** `figure-8` and `lease-reads` pass 10,000 random seeds and fail only with a hand-built schedule. Of the test-only bug flags, `forget_vote_on_restart` is caught only by a hand-built split-vote scenario; `commit_unvouched` by 1 generated seed in 2,000; `accept_stale_appended` by none. Hand-built files (`stale-appended.json`, `commit-unvouched.json`) catch the last two. `keep_vote_on_new_term`, a liveness bug, is caught only by a convergence test, not by an invariant. "10,000 seeds clean" says as much about the fault generator as about the code.
 - **Performance and load failures.** The checks catch wrong answers, not slow ones. With slow nodes, correct Raft stays safe while its mean answer time rises from 64.8 ms to 78.8 ms and 761 fewer operations get a real answer; nothing flags it.
-- **Your production code.** Evocation tests models written against its `Node` API, not real binaries, real kernels or real disks. The window of an asynchronous `fsync` still in flight is not modelled, and neither is silent data corruption.
+- **Your production code.** Evocation tests models written against its `Node` API, not your binaries. `evocation real` runs those same models on real processes, sockets and disks, but only for lock-service so far, with pauses and crashes only. The window of an asynchronous `fsync` still in flight is not modelled, and neither is silent data corruption.
 - **Thin clients.** Clients do not retry or follow the leader hint, so most Raft operations are answered "not leader"; safety is checked on every operation that completes.
 - **Smallest failures.** The shrinker removes faults until none can go, which is not always the smallest scenario that fails.
 - **One build.** A seed means the same run only on the same build. A change to timing or message handling can move it, so pinned seeds and hand-built schedules are checked by tests.
