@@ -890,17 +890,104 @@ Plain JS, no framework, no server, as section 16.
   outputs too.
 
 ## 22. Hunt farm (M8)
-- The droplet downloads the Linux binary built by CI (no compiling on it).
-- A systemd timer runs `ops/farm.sh` under `nice -n 19`: for each app and
-  variant it hunts the next seed range in swarm mode, from a cursor file.
-- `farm.json`: `updated_at`; per app and variant: `seeds_searched`,
-  `failures`, failures by invariant, and the last 20 finds
-  (`seed`, `swarm: true`, `invariant`, `at`).
-- Published to a separate data repository with a deploy key scoped to it. The
-  playground fetches it with a timeout and falls back to a bundled
-  `web/static/farm-snapshot.json`.
-- A pause file stops the farm during real-cluster runs (R8.4).
-- Security: SSH key login only, no other inbound ports, unattended upgrades.
+Two PRs: `feat/m8-farm` (CLI, CI, droplet scripts, publishing) and
+`feat/m8-panel` (playground panel and swarm in the playground).
+- **CLI**: `evocation hunt --all [--json]` checks every seed in the range
+  instead of stopping at the lowest failure, and lists every failing seed in
+  seed order, whatever the thread count. `--json` prints one line per failure,
+  `{"seed", "outcome": {"kind", "invariant"?}}` (seed as a JSON number), then
+  one summary line `{"searched": "START..END", "failures": N}`. Without
+  `--json` it prints the usual first line (ending ", every failure"), one
+  `seed N: <outcome>` line per failure and `N failing seeds in seeds A..B`
+  (or `no failure in seeds A..B`). `--json` requires `--all`. Exit codes as
+  `hunt`; a seed that errors ends it with the lowest such seed's error.
+  Without `--all`, output is unchanged.
+- **Binary**: a CI job on every push to `main` builds `evocation` for
+  `x86_64-unknown-linux-gnu` on `ubuntu-24.04` (the droplet's glibc) and
+  uploads `evocation`, `evocation.sha256` and `build.txt` (the commit SHA) to
+  a fixed prerelease tag `farm-latest`, replacing the old assets. Release
+  assets are public, so the droplet needs no GitHub token. Only that job gets
+  `contents: write`.
+- **Droplet layout**: system user `farm` (no login shell, no sudo), state in
+  `/var/lib/evocation-farm/` (`bin/`, `cursors/<app>-<variant>`, `finds/`,
+  `data/`, a clone of the data repository, `ssh/` with the deploy key and
+  pinned host keys, `tmp/`, and `pause`). Scripts in
+  `/usr/local/lib/evocation-farm/`, owned by root, so the farm cannot change
+  its own code.
+- **`ops/install.sh`** (run once by the user with sudo; safe to rerun):
+  creates the user and directories, generates the deploy key on the droplet
+  (`ed25519`, the private key never leaves it), pins `github.com`'s SSH host
+  keys from `https://api.github.com/meta`, installs the scripts and systemd
+  units, and prints the public key with the next steps. It does not start
+  the timer.
+- **`ops/farm.sh`** (one tick):
+  1. Exit at once if `pause` exists (R8.4).
+  2. Fetch `evocation.sha256` from `farm-latest`. If it changed, download the
+     binary, verify the checksum, swap it in atomically, and reset cursors,
+     finds and totals: seeds from an older build may not replay on the site.
+  3. Round robin over every app and variant: `hunt --all --json --swarm
+     --jobs 1` over the next 500 seeds from the cursor; the cursor advances
+     only after a hunt succeeds. Stop starting new chunks after a time budget
+     (default 8 minutes), or when the pause file appears. Each chunk goes to
+     the app and variant with the fewest seeds searched (ties in `evocation
+     list` order), so they take turns. A variant whose hunt fails is skipped
+     for the rest of the tick. `finds/<app>-<variant>.json` (totals and the
+     last 20 finds) is written before the cursor, and records its own
+     `next_seed`; the larger of the two wins, so a crash in between never
+     counts a chunk twice. Corrupt state heals itself: at the start of a
+     tick, a finds file or cursor that cannot be parsed is logged as an
+     error, the finds file is moved aside to `finds/<key>.json.corrupt`
+     (replacing an older one), the cursor is removed, and that key starts
+     again from seed 0. Building `farm.json` never fails because of one key:
+     an entry that cannot be read is published as empty.
+  4. Write `farm.json` and publish it: the data repository keeps a single
+     commit, amended and force-pushed, so it does not grow until February.
+     The `origin` URL is set before every push, so a changed data
+     repository takes effect.
+     A failed push is retried on the next tick; hunting never waits for it.
+  `FARM_ROOT`, `FARM_BIN`, `FARM_BUDGET_SECONDS` and `FARM_NO_PUSH=1` let it
+  run locally against a scratch directory (used by `check.sh`), with
+  `FARM_CHUNK` (seeds per chunk), `FARM_DATA_REPO` (push target) and
+  `FARM_MAX_CHUNKS` (stop after this many chunks; unset means no limit) for
+  tests. With `FARM_BIN` the build is `local`. Concurrent ticks are
+  prevented with `flock`.
+- **systemd**: `evocation-farm.service` (oneshot, `User=farm`, `Nice=19`,
+  `CPUSchedulingPolicy=idle`, `IOSchedulingClass=idle`, `MemoryMax=300M`,
+  `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`,
+  `ReadWritePaths=/var/lib/evocation-farm`, `TimeoutStartSec=15min`) and
+  `evocation-farm.timer` (`OnCalendar=*:0/10`, `Persistent=true`,
+  `OnBootSec=2min`).
+- **`farm.json`**: `updated_at` (UTC, RFC 3339), `build` (commit SHA),
+  `build_started_at`, `swarm: true`, and `variants`: one object per app and
+  variant, in `evocation list` order, with `app`, `variant`,
+  `seeds_searched`, `next_seed`, `failures`, `by_invariant` (name to count;
+  an event limit counts as `event_limit`) and `recent_finds`, the last 20
+  finds (`seed`, `invariant`, `at`), newest first. Seeds are JSON numbers;
+  the farm will not pass 2^53 by February.
+- **Playground panel** (`feat/m8-panel`): fetches
+  `https://raw.githubusercontent.com/rustiqz/evocation-data/main/farm.json`
+  with a 5 s timeout, falling back to the bundled
+  `web/static/farm-snapshot.json` (marked as a snapshot). Shows the age
+  ("updated 12 min ago"), seeds searched and failures per app and variant,
+  and recent finds; clicking a find runs that seed in swarm mode. This PR
+  also adds the swarm flag to the playground's `hunt` and `run` (R7.9).
+- **Security**: SSH key login only, no inbound ports but SSH, unattended
+  upgrades; the deploy key can write only the data repository. `install.sh`
+  does not change the SSH or firewall settings; it warns if SSH accepts
+  passwords and lists the listening ports.
+- **Tests**: `cli/tests/cli.rs` checks `hunt --all --json` against
+  `evocation run` on every seed, with 1 and 4 jobs. `ops/farm.test.mjs`
+  (`node --test ops/` in `check.sh`) runs ticks against a scratch directory
+  with a large time budget and a fixed `FARM_MAX_CHUNKS`, so every cursor is
+  exact. It checks:
+  - `farm.json`'s shape, and its totals against `hunt --all` over the same
+    seeds;
+  - the exact cursors after two ticks, in fewest-seeds order;
+  - that a corrupt finds file or cursor is moved aside and its key restarts;
+  - that the time budget stops a tick, and a pause file changes nothing;
+  - that a push to a local bare repository leaves exactly one commit, and a
+    changed `FARM_DATA_REPO` takes effect. `check.sh` also runs `bash -n` and, if
+  installed, `shellcheck` on `ops/*.sh`.
 
 ## 23. Real runtime (M9)
 To be refined at the start of M9; fixed points:

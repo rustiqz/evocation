@@ -1,5 +1,6 @@
 # Check everything, build the playground and prove it matches the CLI.
-# Pull requests stop there; a push to main also deploys web/static to Pages.
+# Pull requests stop there; a push to main also deploys web/static to Pages
+# and publishes the hunt farm's binary to the `farm-latest` prerelease.
 #
 # Versions are pinned: actions by commit SHA (tag in the comment), Rust, Node
 # and wasm-pack by exact version. wasm-pack fetches the wasm-bindgen CLI of
@@ -81,3 +82,44 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # The hunt farm's binary (design section 22), once the checks pass on main.
+  # The droplet downloads it from the release without a token: release assets
+  # are public. The only job that may write to the repository.
+  farm-binary:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: farm-binary
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      # ubuntu-24.04, so the binary links against the droplet's glibc.
+      - name: Build the CLI for x86_64-unknown-linux-gnu
+        run: cargo build --release --locked -p evocation-cli --target x86_64-unknown-linux-gnu
+
+      - name: Publish to farm-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        working-directory: target/x86_64-unknown-linux-gnu/release
+        run: |
+          sha256sum evocation > evocation.sha256
+          echo "$GITHUB_SHA" > build.txt
+          if ! gh release view farm-latest > /dev/null 2>&1; then
+            gh release create farm-latest --prerelease --target "$GITHUB_SHA" \
+              --title "Hunt farm binary (latest main)" \
+              --notes "The evocation binary of the latest main, for the hunt farm. See ops/README.md."
+          fi
+          # The checksum goes last: the farm installs a binary only once it
+          # matches the checksum, so a half-finished upload is never used.
+          gh release upload farm-latest evocation build.txt --clobber
+          gh release upload farm-latest evocation.sha256 --clobber

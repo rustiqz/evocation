@@ -549,3 +549,163 @@ fn tui_without_a_terminal_exits_2_and_runs_nothing() {
     assert_eq!(r.code, 2);
     assert!(r.stderr.contains("cannot be used with"), "{}", r.stderr);
 }
+
+/// `hunt --all --json` output, one parsed JSON value per line.
+fn hunt_all_json(
+    app: &str,
+    variant: &str,
+    seeds: &str,
+    jobs: &str,
+) -> (i32, Vec<serde_json::Value>) {
+    let r = evocation(&[
+        "hunt",
+        "--app",
+        app,
+        "--variant",
+        variant,
+        "--seeds",
+        seeds,
+        "--swarm",
+        "--all",
+        "--json",
+        "--jobs",
+        jobs,
+    ]);
+    let lines = r
+        .stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("not JSON ({e}): {l}")))
+        .collect();
+    (r.code, lines)
+}
+
+#[test]
+fn hunt_all_json_lists_exactly_the_seeds_whose_run_fails() {
+    // Two ranges with several failures; raft-kv amnesia fails two different
+    // invariants in 0..40 (swarm mode).
+    for (app, variant, seeds) in [
+        ("lock-service", "buggy", 0..120),
+        ("raft-kv", "amnesia", 0..40),
+    ] {
+        // The answer, found the slow way: `evocation run` on every seed.
+        let mut expected = Vec::new();
+        for seed in seeds.clone() {
+            let seed_text = seed.to_string();
+            let r = evocation(&[
+                "run",
+                "--app",
+                app,
+                "--variant",
+                variant,
+                "--seed",
+                &seed_text,
+                "--swarm",
+            ]);
+            let outcome = line_starting(&r.stdout, "outcome:");
+            if r.code == 0 {
+                continue;
+            }
+            let failure = match outcome.strip_prefix("outcome: violation of ") {
+                Some(rest) => {
+                    let invariant = rest.split(' ').next().unwrap();
+                    serde_json::json!({ "seed": seed, "outcome": { "kind": "violation", "invariant": invariant } })
+                }
+                None => serde_json::json!({ "seed": seed, "outcome": { "kind": "event_limit" } }),
+            };
+            expected.push(failure);
+        }
+        assert!(
+            expected.len() >= 2,
+            "{app} {variant}: want several failures, got {expected:?}"
+        );
+        let range = format!("{}..{}", seeds.start, seeds.end);
+        expected.push(serde_json::json!({ "searched": range, "failures": expected.len() }));
+
+        let (code, one) = hunt_all_json(app, variant, &range, "1");
+        assert_eq!(code, 1);
+        assert_eq!(one, expected, "{app} {variant}");
+        // Any thread count gives the same lines.
+        let (code, four) = hunt_all_json(app, variant, &range, "4");
+        assert_eq!(code, 1);
+        assert_eq!(four, one, "{app} {variant} with 4 jobs");
+    }
+    // raft-kv amnesia's two failures name different invariants.
+    let (_, lines) = hunt_all_json("raft-kv", "amnesia", "0..40", "2");
+    let invariants: Vec<&str> = lines
+        .iter()
+        .filter_map(|l| l["outcome"]["invariant"].as_str())
+        .collect();
+    assert_eq!(invariants, ["leader-completeness", "state-machine-safety"]);
+}
+
+#[test]
+fn hunt_all_without_failures_and_in_text() {
+    let (code, lines) = hunt_all_json("lock-service", "fenced", "0..50", "2");
+    assert_eq!(code, 0);
+    assert_eq!(
+        lines,
+        [serde_json::json!({ "searched": "0..50", "failures": 0 })]
+    );
+
+    // Without --json: a header, one line per failure, a count.
+    let r = evocation(&[
+        "hunt",
+        "--app",
+        "lock-service",
+        "--seeds",
+        "0..120",
+        "--swarm",
+        "--all",
+        "--jobs",
+        "2",
+    ]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    let lines: Vec<&str> = r.stdout.lines().collect();
+    assert_eq!(
+        lines[0],
+        "hunting lock-service (buggy, swarm) over seeds 0..120 with 2 jobs, every failure"
+    );
+    assert!(
+        lines[1].starts_with("seed 14: violation of no-stale-write at "),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        lines[2].starts_with("seed 103: violation of no-stale-write at "),
+        "{}",
+        r.stdout
+    );
+    assert_eq!(lines[3], "2 failing seeds in seeds 0..120");
+    assert_eq!(lines.len(), 4);
+
+    // --json needs --all.
+    let r = evocation(&["hunt", "--app", "lock-service", "--json"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("--all"), "{}", r.stderr);
+}
+
+#[test]
+fn plain_hunt_output_is_unchanged() {
+    // The whole output of a plain hunt, as before `--all` existed.
+    let r = evocation(&[
+        "hunt",
+        "--app",
+        "lock-service",
+        "--seeds",
+        "0..200",
+        "--jobs",
+        "2",
+    ]);
+    assert_eq!(r.code, 1);
+    let args = "--app lock-service --variant buggy --seed 11";
+    assert_eq!(
+        r.stdout,
+        format!(
+            "hunting lock-service (buggy) over seeds 0..200 with 2 jobs\n\
+             lowest failing seed: 11\n\
+             outcome: violation of no-stale-write at 4.729088 s (trace entry 1562): resource accepted token 8 after token 11\n\
+             replay:  evocation run {args}\n\
+             shrink:  evocation shrink {args} --out min.json\n"
+        )
+    );
+}
