@@ -3,9 +3,11 @@
 //! Threads:
 //! - the main thread runs the event loop: it owns the node, its disk and its
 //!   timers, and calls every handler through `core::host`;
-//! - an acceptor thread takes incoming connections, and one reader thread
-//!   per connection turns frames into messages for the event loop;
-//! - one sender thread per peer keeps a connection to it and writes frames;
+//! - one acceptor thread per port (one per peer, one for clients, see
+//!   [`Ports`]), and one reader thread per connection, turn frames into
+//!   messages and client requests for the event loop;
+//! - one sender thread per peer keeps a connection to it and writes frames,
+//!   and one writer thread per client connection writes the answers;
 //! - a watcher thread exits the process when stdin closes: the driver is gone.
 //!
 //! Everything the node does is reported to the driver as core trace events,
@@ -13,8 +15,9 @@
 
 use crate::disk;
 use crate::frame;
+use crate::ports::Ports;
 use evocation_core::host::Host;
-use evocation_core::{Action, Endpoint, Event, Node, NodeId, Time, TimerId};
+use evocation_core::{Action, ClientId, Endpoint, Event, Node, NodeId, RequestId, Time, TimerId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -31,7 +34,7 @@ pub struct NodeArgs {
     pub app: String,
     pub variant: String,
     pub id: u32,
-    /// The port of every node, by id, on 127.0.0.1.
+    /// Every link's port on 127.0.0.1, row by row (see [`Ports`]).
     pub ports: Vec<u16>,
     /// This node's disk file.
     pub disk: PathBuf,
@@ -48,9 +51,26 @@ struct Wire<M> {
     msg: M,
 }
 
+/// A client's request on a client port.
+#[derive(Serialize, Deserialize)]
+pub struct ClientRequest<R> {
+    pub client: u32,
+    pub op: u64,
+    pub request: R,
+}
+
+/// The answer, on the same connection.
+#[derive(Serialize, Deserialize)]
+pub struct ClientResponse<R> {
+    pub op: u64,
+    pub response: R,
+}
+
 /// What reaches the event loop from the other threads.
-enum Input<M> {
+enum Input<M, R> {
     Message(NodeId, M),
+    /// A client request, with the way back to that client's connection.
+    Request(RequestId, R, Sender<Vec<u8>>),
 }
 
 /// Run node `args.id` until the process is killed or the driver goes away.
@@ -58,10 +78,13 @@ pub fn run<N>(args: &NodeArgs, make: impl Fn(NodeId, &[NodeId]) -> N) -> Result<
 where
     N: Node,
     N::Msg: DeserializeOwned + Send + 'static,
+    N::Request: DeserializeOwned + Send + 'static,
+    N::Response: Serialize,
 {
     let started = Instant::now();
     let id = NodeId(args.id);
-    let count = args.ports.len() as u32;
+    let ports = Ports::new(args.ports.clone())?;
+    let count = ports.nodes();
     if args.id >= count {
         return Err(format!(
             "node {} does not exist in a {count}-node cluster",
@@ -77,14 +100,21 @@ where
     });
 
     let (tx, rx) = mpsc::channel();
-    let listener = bind(args.ports[args.id as usize])?;
-    let accept_tx = tx.clone();
-    thread::spawn(move || accept(listener, accept_tx));
+    for from in 0..count {
+        let listener = bind(ports.link(id, NodeId(from)))?;
+        let accept_tx = tx.clone();
+        if from == args.id {
+            thread::spawn(move || accept(listener, accept_tx, client_loop));
+        } else {
+            let peer = NodeId(from);
+            thread::spawn(move || accept(listener, accept_tx, move |s, tx| peer_loop(s, peer, tx)));
+        }
+    }
     let senders: BTreeMap<NodeId, Sender<Vec<u8>>> = peers
         .iter()
         .map(|&peer| {
             let (frames, queue) = mpsc::channel();
-            let port = args.ports[peer.0 as usize];
+            let port = ports.link(peer, id);
             thread::spawn(move || send_loop(port, queue));
             (peer, frames)
         })
@@ -103,6 +133,7 @@ where
         started,
         timers: Timers::default(),
         senders,
+        clients: BTreeMap::new(),
         own: tx,
         report: Report::new(id),
         disk_path: args.disk.clone(),
@@ -130,15 +161,20 @@ struct Runner<N: Node> {
     started: Instant,
     timers: Timers<N::Timer>,
     senders: BTreeMap<NodeId, Sender<Vec<u8>>>,
+    /// The connection each client last sent a request on: answers go there.
+    clients: BTreeMap<ClientId, Sender<Vec<u8>>>,
     /// For messages a node sends to itself.
-    own: Sender<Input<N::Msg>>,
+    own: Sender<Input<N::Msg, N::Request>>,
     report: Report,
     disk_path: PathBuf,
     /// The last `describe()` reported, so `State` is sent only on change.
     last_state: Option<serde_json::Value>,
 }
 
-impl<N: Node> Runner<N> {
+impl<N: Node> Runner<N>
+where
+    N::Response: Serialize,
+{
     /// Local time: the monotonic clock since this process started.
     fn now(&self) -> Time {
         Time(self.started.elapsed().as_micros() as u64)
@@ -148,7 +184,7 @@ impl<N: Node> Runner<N> {
         &mut self,
         disk: &mut evocation_core::Disk,
         node: &mut N,
-        rx: Receiver<Input<N::Msg>>,
+        rx: Receiver<Input<N::Msg, N::Request>>,
     ) -> Result<(), String> {
         loop {
             // Fire every timer that is due, oldest first.
@@ -171,6 +207,15 @@ impl<N: Node> Runner<N> {
                         payload: to_value(&msg),
                     });
                     self.call(disk, node, |n, ctx| n.on_message(ctx, from, msg))?;
+                }
+                Ok(Input::Request(id, request, reply)) => {
+                    self.report.event(Event::Delivered {
+                        from: Endpoint::Client(id.client),
+                        to: Endpoint::Node(self.id),
+                        payload: serde_json::json!({ "op": id.op, "request": to_value(&request) }),
+                    });
+                    self.clients.insert(id.client, reply);
+                    self.call(disk, node, |n, ctx| n.on_request(ctx, id, request))?;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
@@ -230,8 +275,23 @@ impl<N: Node> Runner<N> {
                 }
                 // A node that does not exist: dropped, as the simulator does.
             }
-            // No outside clients yet (lock-service has none): nothing to answer.
-            Action::Respond(..) => {}
+            Action::Respond(id, response) => {
+                let answer = ClientResponse {
+                    op: id.op,
+                    response,
+                };
+                self.report.event(Event::Sent {
+                    from: Endpoint::Node(self.id),
+                    to: Endpoint::Client(id.client),
+                    payload: to_value(&answer),
+                });
+                // A client that hung up gets nothing, as after a crash.
+                if let (Some(reply), Ok(body)) =
+                    (self.clients.get(&id.client), serde_json::to_vec(&answer))
+                {
+                    let _ = reply.send(body);
+                }
+            }
             Action::SetTimer(id, after, timer) => {
                 self.report.event(Event::TimerSet {
                     node: self.id,
@@ -323,22 +383,58 @@ fn bind(port: u16) -> Result<TcpListener, String> {
     ))
 }
 
-fn accept<M: DeserializeOwned + Send + 'static>(listener: TcpListener, tx: Sender<Input<M>>) {
+/// Take connections on one port, each read by its own thread with `serve`.
+fn accept<M: Send + 'static, R: Send + 'static>(
+    listener: TcpListener,
+    tx: Sender<Input<M, R>>,
+    serve: impl Fn(TcpStream, Sender<Input<M, R>>) + Clone + Send + 'static,
+) {
     for stream in listener.incoming().flatten() {
         let tx = tx.clone();
-        thread::spawn(move || read_loop(stream, tx));
+        let serve = serve.clone();
+        thread::spawn(move || serve(stream, tx));
     }
 }
 
-/// Frames from one peer until it hangs up. A frame that does not parse ends
-/// the connection: the peer is not speaking our protocol.
-fn read_loop<M: DeserializeOwned>(mut stream: TcpStream, tx: Sender<Input<M>>) {
+/// Frames from peer `peer` until it hangs up. A frame that does not parse,
+/// or claims to come from another node, ends the connection: whoever is
+/// there is not that peer speaking our protocol.
+fn peer_loop<M: DeserializeOwned, R>(mut stream: TcpStream, peer: NodeId, tx: Sender<Input<M, R>>) {
     while let Ok(Some(body)) = frame::read(&mut stream) {
         let Ok(wire) = serde_json::from_slice::<Wire<M>>(&body) else {
             return;
         };
+        if wire.from != peer.0 || tx.send(Input::Message(peer, wire.msg)).is_err() {
+            return;
+        }
+    }
+}
+
+/// Requests from one client connection until it hangs up; a writer thread
+/// sends the answers back on the same connection.
+fn client_loop<M, R: DeserializeOwned>(mut stream: TcpStream, tx: Sender<Input<M, R>>) {
+    let Ok(mut out) = stream.try_clone() else {
+        return;
+    };
+    let _ = out.set_nodelay(true);
+    let (reply, answers) = mpsc::channel::<Vec<u8>>();
+    thread::spawn(move || {
+        for body in answers {
+            if frame::write(&mut out, &body).is_err() {
+                return;
+            }
+        }
+    });
+    while let Ok(Some(body)) = frame::read(&mut stream) {
+        let Ok(req) = serde_json::from_slice::<ClientRequest<R>>(&body) else {
+            return;
+        };
+        let id = RequestId {
+            client: ClientId(req.client),
+            op: req.op,
+        };
         if tx
-            .send(Input::Message(NodeId(wire.from), wire.msg))
+            .send(Input::Request(id, req.request, reply.clone()))
             .is_err()
         {
             return;
