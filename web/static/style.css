@@ -217,3 +217,14 @@ button:disabled { cursor: default; }
 .marker.diverge { background: var(--diverge); width: 8px; margin-left: -4px; }
 .events li.diverge { outline: 2px dashed var(--diverge); outline-offset: -2px; }
 .diverge-text { color: var(--diverge); font-weight: 600; }
+
+/* ----- side by side (R7.4) -----
+   New classes only: the other variant's run next to the run on show, and
+   the first entry where their traces differ. */
+:root { --side-diff: #00838f; }
+@media (prefers-color-scheme: dark) { :root { --side-diff: #4dd0e1; } }
+.side-block { margin-top: 0.75rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
+.side-events { max-height: 18rem; }
+.side-text { color: var(--side-diff); }
+.marker.side-diff { background: var(--side-diff); width: 8px; margin-left: -4px; }
+.events li.side-diff { outline: 2px dashed var(--side-diff); outline-offset: -2px; }
