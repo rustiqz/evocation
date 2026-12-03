@@ -1,7 +1,7 @@
 //! Browser playground wrapper (milestone M6).
 //!
-//! The page talks to Rust through five functions: [`list_apps`],
-//! [`list_scenarios`], [`hunt`], [`run`] and [`shrink`]. Each returns one JSON string, either
+//! The page talks to Rust through six functions: [`list_apps`],
+//! [`list_scenarios`], [`hunt`], [`run`], [`shrink`] and [`edit_faults`]. Each returns one JSON string, either
 //! `{"ok": ...}` or `{"error": "..."}`, so JavaScript never has to catch a
 //! Rust error and bad input can never panic.
 //!
@@ -18,7 +18,7 @@
 //! The work happens in plain functions returning `Result<Value, String>`, so
 //! native tests can call everything without a browser.
 
-use evocation_core::{AppSpec, Outcome};
+use evocation_core::{AppSpec, Fault, NodeId, Outcome, TimedFault};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -150,6 +150,20 @@ pub fn shrink(app: &str, variant: &str, source: &str, swarm: bool) -> String {
     reply(shrink_source(app, variant, source, swarm))
 }
 
+/// Replace a scenario's fault list (R7.8): `{scenario, summary}`.
+///
+/// `scenario` is a scenario as `run` returned it; `faults` is a JSON array
+/// of `{at, fault}`, as the page's fault editor writes it. Each fault must
+/// be one the simulator understands (see [`check_fault`]); the first bad
+/// one is the error, and nothing changes. The new list is sorted by time
+/// (stable, as the generators do). Everything else in the scenario stays
+/// exactly as it was, except its `comment`: a gallery file's story is no
+/// longer true once its faults change.
+#[wasm_bindgen]
+pub fn edit_faults(scenario: &str, faults: &str) -> String {
+    reply(edit_scenario_faults(scenario, faults))
+}
+
 /// Wrap a result in the `{"ok"}` / `{"error"}` envelope.
 fn reply(result: Result<Value, String>) -> String {
     match result {
@@ -254,6 +268,115 @@ fn shrink_source(app: &str, variant: &str, source: &str, swarm: bool) -> Result<
         "outcome_after": outcome_json(&after),
         "scenario": small,
     }))
+}
+
+fn edit_scenario_faults(scenario: &str, faults: &str) -> Result<Value, String> {
+    let mut value: Value =
+        serde_json::from_str(scenario).map_err(|e| format!("bad scenario: {e}"))?;
+    let object = value
+        .as_object_mut()
+        .ok_or("bad scenario: not a JSON object")?;
+    let nodes = object
+        .get("nodes")
+        .and_then(Value::as_u64)
+        .ok_or("bad scenario: no nodes")?;
+
+    let list: Vec<Value> =
+        serde_json::from_str(faults).map_err(|e| format!("the faults are not a JSON list: {e}"))?;
+    let mut edited = Vec::with_capacity(list.len());
+    for (i, item) in list.iter().enumerate() {
+        let fault_error = |e: String| format!("fault {}: {e}", i + 1);
+        let timed: TimedFault =
+            serde_json::from_value(item.clone()).map_err(|e| fault_error(e.to_string()))?;
+        // serde ignores fields it does not know: a misspelt field must not
+        // silently fall back to nothing.
+        if serde_json::to_value(&timed).map_err(|e| e.to_string())? != *item {
+            return Err(fault_error(
+                "has a field this fault kind does not have".into(),
+            ));
+        }
+        check_fault(&timed, nodes).map_err(fault_error)?;
+        edited.push(timed);
+    }
+    edited.sort_by_key(|f| f.at);
+
+    object.remove("comment");
+    object.insert(
+        "faults".into(),
+        serde_json::to_value(&edited).map_err(|e| e.to_string())?,
+    );
+    let text = value.to_string();
+    Ok(json!({ "summary": summary(&text)?, "scenario": text }))
+}
+
+/// What an edited fault must satisfy. The simulator would quietly ignore
+/// most of these mistakes (a missing node, a factor of 0), and an edit that
+/// does nothing looks like a bug in the page, so they are errors here.
+/// Every fault the generators and the gallery produce passes (a test checks).
+///
+/// A fault after the deadline is allowed: it never happens, and variants
+/// generate some (a rollback 1 to 5 s after its snapshot).
+fn check_fault(timed: &TimedFault, nodes: u64) -> Result<(), String> {
+    let node = |n: &NodeId| {
+        if u64::from(n.0) < nodes {
+            Ok(())
+        } else {
+            Err(format!(
+                "node {} does not exist (the cluster has {nodes} nodes, 0 to {})",
+                n.0,
+                nodes.saturating_sub(1)
+            ))
+        }
+    };
+    match &timed.fault {
+        Fault::Crash { node: n, .. }
+        | Fault::Amnesia { node: n, .. }
+        | Fault::LyingDisk { node: n, .. }
+        | Fault::DiskSnapshot { node: n }
+        | Fault::Rollback { node: n, .. }
+        | Fault::Pause { node: n, .. } => node(n),
+        Fault::SlowNode {
+            node: n, factor, ..
+        } => {
+            node(n)?;
+            if *factor == 0 {
+                return Err("a slow node's factor must be at least 1".into());
+            }
+            Ok(())
+        }
+        Fault::Partition { group, .. } => {
+            if group.is_empty() {
+                return Err("a partition needs at least one node in its group".into());
+            }
+            group.iter().try_for_each(node)
+        }
+        Fault::CutLink { from, to, .. } => {
+            node(from)?;
+            node(to)?;
+            if from == to {
+                return Err("a cut link needs two different nodes".into());
+            }
+            Ok(())
+        }
+        Fault::ClockSkew {
+            node: n, rate_ppm, ..
+        } => {
+            node(n)?;
+            if *rate_ppm == 0 {
+                return Err("a clock's rate must be at least 1 ppm".into());
+            }
+            Ok(())
+        }
+        Fault::SetNet { config, .. } => {
+            if config.delay_min > config.delay_max {
+                return Err("the network's delay_min is above its delay_max".into());
+            }
+            if config.drop_ppm > 1_000_000 || config.dup_ppm > 1_000_000 {
+                return Err("drop_ppm and dup_ppm are at most 1000000 (100%)".into());
+            }
+            Ok(())
+        }
+    }
 }
 
 // ----- helpers -----

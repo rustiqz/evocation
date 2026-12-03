@@ -497,3 +497,215 @@ fn swarm_with_a_scenario_is_an_error() {
         assert!(error(reply).contains("swarm needs a seed"));
     }
 }
+
+// ----- fault editing (R7.8) -----
+
+/// The faults of a run's scenario as the page holds them (`summary.faults`,
+/// after `js_safe`), as JSON text.
+fn faults_of(reply: &Value) -> String {
+    reply["summary"]["faults"].to_string()
+}
+
+/// Edit `scenario`'s faults through the export: `{scenario, summary}`.
+fn edit(scenario: &str, faults: &str) -> Value {
+    ok(edit_faults(scenario, faults))
+}
+
+#[test]
+fn unchanged_faults_give_the_same_run() {
+    // Every fault the generators and the gallery make passes the checks, and
+    // writing the list back changes nothing the simulator sees.
+    let mut sources: Vec<(String, String, String, bool)> = Vec::new();
+    for app in apps() {
+        for variant in app.variants {
+            for seed in 0..10u64 {
+                for swarm in [false, true] {
+                    sources.push((
+                        app.name.into(),
+                        variant.to_string(),
+                        seed.to_string(),
+                        swarm,
+                    ));
+                }
+            }
+        }
+    }
+    for file in GALLERY {
+        sources.push((
+            file.app.into(),
+            file.variant.into(),
+            file.json.into(),
+            false,
+        ));
+    }
+    for (app, variant, source, swarm) in sources {
+        let before = ok(run(&app, &variant, &source, swarm));
+        let scenario = before["scenario"].as_str().unwrap();
+        let edited = edit(scenario, &faults_of(&before));
+        let after = ok(run(
+            &app,
+            &variant,
+            edited["scenario"].as_str().unwrap(),
+            false,
+        ));
+        let what = format!(
+            "{app} {variant} {} swarm {swarm}",
+            &source[..source.len().min(20)]
+        );
+        assert_eq!(after["trace_hash"], before["trace_hash"], "{what}");
+        assert_eq!(after["outcome"], before["outcome"], "{what}");
+        assert_eq!(
+            edited["summary"]["faults"], before["summary"]["faults"],
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn removing_the_faults_of_the_stale_write_scenario_makes_it_pass() {
+    let file = GALLERY
+        .iter()
+        .find(|f| f.path.ends_with("stale-write.json"))
+        .unwrap();
+    let before = ok(run("lock-service", "buggy", file.json, false));
+    assert_eq!(before["outcome"]["kind"], "violation");
+    let edited = edit(file.json, "[]");
+    let scenario = edited["scenario"].as_str().unwrap();
+    assert_eq!(edited["summary"]["faults"], json!([]));
+    // The story belongs to the file as it was: it is gone.
+    let value: Value = serde_json::from_str(scenario).unwrap();
+    assert!(value.get("comment").is_none());
+    assert_eq!(
+        value["ops"],
+        serde_json::from_str::<Value>(file.json).unwrap()["ops"]
+    );
+    let after = ok(run("lock-service", "buggy", scenario, false));
+    assert_eq!(after["outcome"]["kind"], "completed");
+    // It shrinks and runs like any other scenario: here there is nothing to shrink.
+    let failing = ok(shrink(
+        "lock-service",
+        "buggy",
+        before["scenario"].as_str().unwrap(),
+        false,
+    ));
+    assert_eq!(failing["outcome_after"]["kind"], "violation");
+}
+
+#[test]
+fn an_added_fault_is_sorted_in_and_runs() {
+    let before = ok(run("lock-service", "buggy", "11", false));
+    let mut faults: Vec<Value> = serde_json::from_str(&faults_of(&before)).unwrap();
+    let count = faults.len();
+    faults.push(json!({ "at": 1_000, "fault": { "Crash": { "node": 0, "down_for": 500_000 } } }));
+    let edited = edit(
+        before["scenario"].as_str().unwrap(),
+        &Value::Array(faults).to_string(),
+    );
+    let listed = edited["summary"]["faults"].as_array().unwrap();
+    assert_eq!(listed.len(), count + 1);
+    assert_eq!(listed[0]["fault"]["Crash"]["node"], 0);
+    let times: Vec<u64> = listed.iter().map(|f| f["at"].as_u64().unwrap()).collect();
+    assert!(times.windows(2).all(|w| w[0] <= w[1]));
+    let after = ok(run(
+        "lock-service",
+        "buggy",
+        edited["scenario"].as_str().unwrap(),
+        false,
+    ));
+    assert_ne!(after["trace_hash"], before["trace_hash"]);
+    let crash = after["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event"]["type"] == "Crash")
+        .unwrap();
+    assert_eq!(crash["time"], 1_000);
+    assert_eq!(crash["event"]["node"], 0);
+}
+
+#[test]
+fn an_edit_keeps_a_huge_seed_exact() {
+    let seed = u64::MAX.to_string();
+    let before = ok(run("raft-kv", "correct", &seed, false));
+    let edited = edit(before["scenario"].as_str().unwrap(), "[]");
+    let scenario = edited["scenario"].as_str().unwrap();
+    assert_eq!(edited["summary"]["seed"], seed);
+    assert!(scenario.contains(&format!("\"seed\":{seed}")));
+    ok(run("raft-kv", "correct", scenario, false));
+}
+
+#[test]
+fn a_bad_edit_is_an_error_that_names_the_fault() {
+    let scenario = generate("buggy", 11); // 5 nodes, deadline 10 s
+    let fault = |f: &str| {
+        format!("[{{\"at\":0,\"fault\":{{\"Pause\":{{\"node\":0,\"duration\":1}}}}}},{f}]")
+    };
+    let cases = [
+        (
+            r#"{"at":5,"fault":{"Explode":{"node":1}}}"#,
+            "fault 2: unknown variant `Explode`",
+        ),
+        (
+            r#"{"at":5,"fault":{"Crash":{"node":1}}}"#,
+            "fault 2: missing field `down_for`",
+        ),
+        (
+            r#"{"at":5,"fault":{"Crash":{"node":1,"down_for":5,"extra":1}}}"#,
+            "fault 2: has a field",
+        ),
+        (
+            r#"{"at":5,"fault":{"Crash":{"node":"1","down_for":5}}}"#,
+            "fault 2: invalid type: string",
+        ),
+        (
+            r#"{"at":5,"fault":{"Crash":{"node":1,"down_for":-5}}}"#,
+            "fault 2: invalid value",
+        ),
+        (
+            r#"{"at":5.5,"fault":{"Crash":{"node":1,"down_for":5}}}"#,
+            "fault 2: invalid type: floating point",
+        ),
+        (
+            r#"{"at":5,"fault":{"Crash":{"node":5,"down_for":5}}}"#,
+            "fault 2: node 5 does not exist",
+        ),
+        (
+            r#"{"at":5,"fault":{"CutLink":{"from":2,"to":2,"duration":5}}}"#,
+            "fault 2: a cut link needs two different nodes",
+        ),
+        (
+            r#"{"at":5,"fault":{"Partition":{"group":[],"duration":5}}}"#,
+            "fault 2: a partition needs",
+        ),
+        (
+            r#"{"at":5,"fault":{"Partition":{"group":[1,9],"duration":5}}}"#,
+            "fault 2: node 9 does not exist",
+        ),
+        (
+            r#"{"at":5,"fault":{"SlowNode":{"node":1,"duration":5,"factor":0}}}"#,
+            "fault 2: a slow node's factor",
+        ),
+        (
+            r#"{"at":5,"fault":{"ClockSkew":{"node":1,"jump_us":0,"rate_ppm":0}}}"#,
+            "fault 2: a clock's rate",
+        ),
+        (
+            r#"{"at":5,"fault":{"SetNet":{"config":{"delay_min":9,"delay_max":1,"drop_ppm":0,"dup_ppm":0},"duration":5}}}"#,
+            "fault 2: the network's delay_min",
+        ),
+        (
+            r#"{"at":5,"fault":{"SetNet":{"config":{"delay_min":1,"delay_max":9,"drop_ppm":1000001,"dup_ppm":0},"duration":5}}}"#,
+            "fault 2: drop_ppm and dup_ppm",
+        ),
+    ];
+    for (bad, expected) in cases {
+        let message = error(edit_faults(&scenario, &fault(bad)));
+        assert!(message.starts_with(expected), "{bad}: {message}");
+    }
+    assert!(error(edit_faults(&scenario, "{}")).starts_with("the faults are not a JSON list"));
+    assert!(error(edit_faults(&scenario, "[1,")).starts_with("the faults are not a JSON list"));
+    assert!(error(edit_faults(&scenario, "[1]")).starts_with("fault 1: invalid type"));
+    assert!(error(edit_faults("11", "[]")).starts_with("bad scenario"));
+    assert!(error(edit_faults("[]", "[]")).starts_with("bad scenario: not a JSON object"));
+    assert!(error(edit_faults("{}", "[]")).starts_with("bad scenario: no nodes"));
+}
