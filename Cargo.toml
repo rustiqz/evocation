@@ -1,7 +1,8 @@
-# Workspace root: one reusable core, two apps built on it, two front ends.
+# Workspace root: one reusable core, two apps built on it, two front ends,
+# and a runtime that runs an app on a real cluster.
 [workspace]
 resolver = "3"
-members = ["core", "apps/lock-service", "apps/raft-kv", "cli", "web"]
+members = ["core", "apps/lock-service", "apps/raft-kv", "cli", "web", "real"]
 
 [workspace.package]
 version = "0.1.0"

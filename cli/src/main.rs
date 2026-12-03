@@ -2,9 +2,10 @@
 //! failing seed across many threads, and shrink a failure. `evocation mcp`
 //! offers the same commands to AI agents (see `mcp.rs`).
 //!
-//! This is the only crate that touches files and threads. Each simulation still
-//! runs on a single thread; `hunt` only runs many independent simulations side
-//! by side.
+//! This crate and `evocation-real` are the only ones that touch files and
+//! threads. Each simulation still runs on a single thread; `hunt` only runs
+//! many independent simulations side by side. `real` runs an app on real
+//! processes instead (see the `evocation-real` crate).
 //!
 //! Exit codes: 0 clean, 1 violation or event limit, 2 usage or input error.
 //!
@@ -114,6 +115,54 @@ enum Command {
         /// Only with --seed: a file already holds its faults.
         #[arg(long, conflicts_with = "file")]
         swarm: bool,
+    },
+    /// Run the app on a real cluster: one process per node on 127.0.0.1.
+    ///
+    /// Each node is an `evocation real-node` process with its own TCP port,
+    /// the monotonic clock and a disk file that is fsynced and renamed. The
+    /// nemesis pauses nodes (SIGSTOP/SIGCONT) and crashes them (SIGKILL, then
+    /// a restart on the same disk); no root needed. Unix only. At the end the
+    /// app's own check judges the run. Exit 0 if it holds, 1 if not.
+    Real {
+        #[command(flatten)]
+        target: Target,
+        /// How long to run, in seconds (1 to 3600).
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3600))]
+        duration: u64,
+        /// Faults to inject: holder (pause the lock holder past its lease right
+        /// after its lease check), random (pause or crash a random node every
+        /// 0.5 to 2 s), both, or none.
+        #[arg(long, default_value = "both")]
+        nemesis: String,
+        /// Keys the nodes' randomness and the random nemesis.
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        /// First port on 127.0.0.1 (node i listens on PORT + i). Default: free
+        /// ports chosen by the system.
+        #[arg(long)]
+        port: Option<u16>,
+        /// Write the run record here, as JSON: faults, history and verdict.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// One node process of `evocation real` (started by it, not by hand).
+    #[command(hide = true)]
+    RealNode {
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        variant: String,
+        #[arg(long)]
+        id: u32,
+        /// Every node's port, by id, comma separated.
+        #[arg(long, value_delimiter = ',')]
+        ports: Vec<u16>,
+        #[arg(long)]
+        disk: PathBuf,
+        #[arg(long)]
+        seed: u64,
+        #[arg(long)]
+        incarnation: u64,
     },
     /// Serve the commands to AI agents over MCP (Model Context Protocol).
     ///
@@ -308,6 +357,47 @@ fn execute(command: Command, out: &mut Out) -> Result<Exit, String> {
             shrink_command(out, &app, &variant, &scenario, out_path.as_deref())
         }
         Command::Mcp => mcp::serve(io::stdin().lock(), io::stdout()),
+        Command::Real {
+            target,
+            duration,
+            nemesis,
+            seed,
+            port,
+            out: out_path,
+        } => {
+            let (app, variant) = resolve(&target)?;
+            let options = evocation_real::Options {
+                app: app.name.to_string(),
+                variant,
+                duration: std::time::Duration::from_secs(duration),
+                nemesis: evocation_real::Nemesis::parse(&nemesis)?,
+                seed,
+                port,
+                program: std::env::current_exe()
+                    .map_err(|e| format!("cannot find the evocation binary: {e}"))?,
+            };
+            real_command(out, &options, out_path.as_deref())
+        }
+        Command::RealNode {
+            app,
+            variant,
+            id,
+            ports,
+            disk,
+            seed,
+            incarnation,
+        } => {
+            let args = evocation_real::NodeArgs {
+                app,
+                variant,
+                id,
+                ports,
+                disk,
+                seed,
+                incarnation,
+            };
+            evocation_real::run_node(&args).map(|()| Exit::Clean)
+        }
         Command::Tui {
             target,
             source,
@@ -347,6 +437,51 @@ fn generate(app: &AppSpec, variant: &str, seed: u64, swarm: bool) -> Result<Stri
 }
 
 /// Find the app and check the variant, so every command fails the same way.
+/// `evocation real`: run the cluster, print a summary, write the record.
+fn real_command(
+    out: &mut Out,
+    options: &evocation_real::Options,
+    record_path: Option<&Path>,
+) -> Result<Exit, String> {
+    say!(
+        out,
+        "{} ({}) on a real cluster for {} s, nemesis {:?}",
+        options.app,
+        options.variant,
+        options.duration.as_secs(),
+        options.nemesis
+    );
+    let record = evocation_real::run(options)?;
+    let count = |kind: &str| record.faults.iter().filter(|f| f.kind == kind).count();
+    say!(
+        out,
+        "{} processes on 127.0.0.1 ports {:?}; faults: {} pauses, {} crashes; {} events recorded",
+        record.nodes,
+        record.ports,
+        count("pause"),
+        count("crash"),
+        record.history.len()
+    );
+    let verdict = &record.verdict;
+    let held = if verdict.ok { "holds" } else { "VIOLATED" };
+    say!(
+        out,
+        "verdict: {} {held}: {}",
+        verdict.invariant,
+        verdict.message
+    );
+    if let Some(path) = record_path {
+        let body = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+        std::fs::write(path, body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        say!(out, "record: {}", path.display());
+    }
+    Ok(if verdict.ok {
+        Exit::Clean
+    } else {
+        Exit::Failed
+    })
+}
+
 fn resolve(target: &Target) -> Result<(AppSpec, String), String> {
     let all = apps();
     let names: Vec<&str> = all.iter().map(|a| a.name).collect();

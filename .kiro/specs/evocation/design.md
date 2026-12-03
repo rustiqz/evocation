@@ -1117,6 +1117,71 @@ To be refined at the start of M9; fixed points:
 - Nemesis: a shell script (pause, crash/restart, iptables, tc netem) driven by
   a schedule; every applied fault is timestamped into the run record.
 
+**Refined for `feat/m9-real-lock`** (lock-service only; raft-kv, iptables
+and tc netem come in `feat/m9-real-raft`):
+- `core::host`: `Host::new(id, peers, seed, incarnation)` holds what a `Ctx`
+  borrows (rng from `Domain::Node`, keyed `(id, incarnation)`, and the timer
+  counter). `Host::call(now, disk, node, handler)` runs one handler and returns
+  its `Action`s, in order, plus whether it fsynced. `Disk::durable()` and
+  `Disk::from_durable()` save and load the durable part. Nothing in the
+  simulator changes.
+- `real/` (`evocation-real`): std only, no new dependencies. Threads and the
+  wall clock are allowed in this crate alone (clippy's bans are lifted at
+  its root). `evocation real` is the driver: it spawns one `evocation
+  real-node` process per node and runs the nemesis. A node process:
+  - listens on 127.0.0.1 and keeps one outgoing TCP connection per peer
+    (reconnects with backoff; a message for an unreachable peer is
+    dropped). Frames are a 4-byte big-endian length, then
+    `{"from": id, "msg": ...}` as JSON, at most 1 MiB;
+  - runs an event loop over messages and a timer heap, with `now` taken
+    from the monotonic clock since the process started;
+  - after a handler fsyncs, writes the durable disk to a temp file,
+    fsyncs it, renames it over the old one and fsyncs the directory, all
+    before any of its sends;
+  - reports `Start`/`Restart`, `Sent`, `Delivered`, `TimerSet`,
+    `TimerFired`, `Note` and `State` as core trace `Event`s, one JSON
+    line each on stdout.
+- Lock-service has no outside clients (lockers are nodes, so a pause hits
+  one locker), so its workload is the lockers, as in the simulator. The
+  driver records the history: every reported event, timestamped by the
+  driver's clock. The verdict is the app's own check: the no-stale-write
+  logic, moved out of the invariant into `lock_service::StaleWriteCheck`
+  with the same messages. It is fed the resource's durable accepted list
+  at the end, which is append-only and fsynced before every reply. A
+  separate client process arrives with raft-kv, whose requests need one.
+- Nemesis without root:
+  - pause is `kill -STOP`, then `kill -CONT` after its time;
+  - crash is SIGKILL, then after a down time a new process on the same
+    disk file (`on_restart`, next incarnation).
+  
+  Modes: `holder` pauses a locker for 1 s right after it passes its lease
+  check (it reported a `Work` timer), at most one pause at a time and
+  1.5 s apart; that is longer than the coordinator's 400 ms hold, so
+  another locker can take the lock. `random` pauses or crashes a random
+  node every 0.5 to 2 s. `both` (the default) does both, and `none` does
+  neither.
+- Run record (`--out`, JSON): app, variant, seed, nodes, ports,
+  duration_ms, nemesis, faults `[{at_us, kind, node}]`, history
+  `[{at_us, node, event}]` and verdict `{ok, invariant, message}`.
+  `evocation real --app lock-service --variant V --duration S [--out F]
+  [--nemesis M] [--seed N] [--port P]` exits 0 if the verdict holds, 1 if
+  it does not, and 2 on bad input. Without `--port` the system picks free
+  ports.
+- The run ends by killing every process; a pause still on at the end has
+  no `resume` entry. A node process that exits on its own is an error.
+  A node also exits when its stdin closes, so it never outlives the driver.
+  The driver kills its processes on any error too.
+- R9.6 test (`cli/tests/real.rs`, Linux only; it needs the `evocation`
+  binary, so it sits with the CLI's tests and runs in `cargo test`):
+  - buggy with `holder` for 8 s shows a stale write;
+  - fenced passes and rejects at least one stale write, so the fault did
+    happen;
+  - fenced with `both` for 6 s passes through a crash and restart.
+  
+  A run that misses its timing condition is tried again, up to 3 times. A
+  violation of fenced is never retried. The tests run in parallel, about
+  9 s in all.
+
 ## 24. Library use and testing (M10)
 - `cli` becomes a library plus a thin binary: `pub fn main_with(apps:
   Vec<AppSpec>) -> ExitCode`.

@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod disk;
+pub mod host;
 pub mod id;
 pub mod invariant;
 pub mod lin;
@@ -24,7 +25,7 @@ pub use disk::Disk;
 pub use id::{ClientId, Endpoint, NodeId, RequestId, TimerId};
 pub use invariant::{Invariant, World};
 pub use net::NetConfig;
-pub use node::{Ctx, Node};
+pub use node::{Action, Ctx, Node};
 pub use scenario::{ClientOp, Fault, FaultKind, SWARM_COUNTS, Scenario, Swarm, TimedFault};
 pub use shrink::{Failure, shrink};
 pub use sim::{HistoryEntry, Outcome, Simulation};

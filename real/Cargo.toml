@@ -1,0 +1,13 @@
+[package]
+name = "evocation-real"
+description = "Runs an Evocation app on a real cluster: one process per node, TCP, a real disk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Native only: threads, sockets, files and the wall clock (design 23).
+[dependencies]
+evocation-core.workspace = true
+lock-service = { path = "../apps/lock-service" }
+serde.workspace = true
+serde_json.workspace = true

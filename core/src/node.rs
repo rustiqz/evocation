@@ -34,8 +34,9 @@ pub trait Node: Sized {
     }
 }
 
-/// An effect requested by a handler, applied by the simulator afterwards.
-pub(crate) enum Action<N: Node> {
+/// An effect requested by a handler, applied afterwards: by the simulator,
+/// or by a real runtime through [`crate::host`].
+pub enum Action<N: Node> {
     Send(NodeId, N::Msg),
     Respond(RequestId, N::Response),
     SetTimer(TimerId, Duration, N::Timer),

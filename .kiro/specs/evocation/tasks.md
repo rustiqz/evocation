@@ -287,9 +287,10 @@ Requirements R21.x, design section 33. Built before M9; dropped ahead of M9 if t
 
 ## M9: Real runtime (Dec 2-3)
 Requirements R9.x, design section 23.
-- [ ] `feat/m9-real-lock`: core `host` module, `real/` crate, transport, disk,
-      nemesis, run records; lock-service buggy shows a real stale write,
-      fenced does not (R9.1-R9.6)
+- [x] `feat/m9-real-lock`: core `host` module, `real/` crate, transport, disk,
+      nemesis (pause and crash/restart; no root), run records; lock-service
+      buggy shows a real stale write, fenced does not (R9.1-R9.6); simulator
+      outputs, `hunt --all --json` and compare.mjs unchanged
 - [ ] `feat/m9-real-raft`: raft-kv on the real cluster, run records published
       and shown in the playground
 
