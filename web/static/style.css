@@ -19,6 +19,10 @@
   --notice-bg: #24213a;
   --input-bg: #0f1625;
   --diverge: #d29aef;
+  /* Side by side's first difference: text and dashed outline. At least
+     6.6:1 on every background it sits on (panel, event list, current,
+     related and violation rows). */
+  --side-diff: #4dd0e1;
   --vignette: #000000;
   font-family: system-ui, sans-serif;
   color: var(--fg);
@@ -45,6 +49,8 @@
     --notice-bg: #eee3f3;
     --input-bg: #ffffff;
     --diverge: #702f88;
+    /* At least 4.59:1 on the same backgrounds (AA for text). */
+    --side-diff: #006f7a;
   }
 }
 
@@ -280,3 +286,13 @@ button:disabled { cursor: default; }
 @media (prefers-reduced-motion: reduce) {
   .error:not([hidden]) { animation: none; }
 }
+
+/* ----- side by side (R7.4) -----
+   New classes only: the other variant's run next to the run on show, and
+   the first entry where their traces differ. Its colour, --side-diff, is a
+   theme token at the top. */
+.side-block { margin-top: 0.75rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
+.side-events { max-height: 18rem; }
+.side-text { color: var(--side-diff); }
+.marker.side-diff { background: var(--side-diff); width: 8px; margin-left: -4px; }
+.events li.side-diff { outline: 2px dashed var(--side-diff); outline-offset: -2px; }

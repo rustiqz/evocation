@@ -112,17 +112,34 @@ Kiro picks the server up from `.kiro/settings/mcp.json`, which runs `cargo run -
 
 ## Real cluster
 
-The same lock-service code also runs on a real cluster. Each node is its own OS process with its own TCP port on 127.0.0.1, the monotonic clock, and a disk file that is fsynced and renamed into place. Nothing needs root, but it is Unix only.
+The same app code also runs on a real cluster. Each node is its own OS process on 127.0.0.1, with the monotonic clock and a disk file that is fsynced and renamed into place. Every link between two nodes has its own TCP port, so a firewall rule can cut exactly one link. Linux only.
 
 ```
 evocation real --app lock-service --variant buggy --duration 8 --nemesis holder --out record.json
+evocation real --app raft-kv --variant correct --duration 30 --nemesis random --out record.json
 ```
 
-- **The nemesis** injects real faults. `holder` pauses a locker (SIGSTOP, then SIGCONT 1 s later) right after it passes its lease check; that is past its lease, so another locker takes the lock. `random` pauses or crashes a random node every 0.5 to 2 s; a crash is SIGKILL, then a new process on the same disk. `both` is the default.
-- **The verdict** comes from the app's own no-stale-write check, run on the resource's disk file at the end. Exit code 1 means it failed.
-- **The record** (`--out`) is JSON. It holds every fault with its time, every event the nodes reported (history) and the verdict.
+- **The nemesis** injects real faults. `--nemesis` takes `none` or a comma list:
+  - `holder` pauses a lock-service locker (SIGSTOP, then SIGCONT 1 s later) right after it passes its lease check. That is past its lease, so another locker takes the lock.
+  - Every 0.5 to 2 s one of the other kinds hits, drawn at random. `pause` pauses a node. `crash` kills it with SIGKILL, then starts a new process on the same disk. `partition` cuts 1 or 2 nodes off from the rest with iptables. `netem` delays and drops the traffic into one node with tc netem.
+  - Shorthands: `random` is `pause,crash`, `both` is `holder,pause,crash` (lock-service's default), and `all` is every random kind. raft-kv's default is `random`.
+- **Root**: `partition` and `netem` need it, and only they get it. The driver runs as a normal user, refuses to run as root, and runs each iptables and tc command through `sudo -n`. [`ops/real-sudoers`](ops/real-sudoers) allows exactly those commands. Without it, the run stops before it starts and says so. `check.sh` and CI need no root. The real network faults are tested only with `EVOCATION_REAL_ROOT=1`.
+- **The client**: raft-kv gets a separate client process. Four clients send `Get`, `Put` and `Cas` to the leader they last heard of and record when each operation started and what came back. An operation with no answer within 1 s stays pending.
+- **The verdict** is the app's own check. For lock-service it is no-stale-write, run on the resource's disk file. For raft-kv it is the same linearizability check the simulator uses, run on the client's history. Exit code 1 means it failed.
+- **The record** (`--out`) is JSON. It holds every fault with its time, every event the nodes reported, the client's operations and the verdict.
+- **Cleanup**: nodes start under `setpriv --pdeathsig KILL`, so if the driver dies they die with it, even a paused one. On Ctrl-C (or SIGTERM, SIGHUP, an error) the driver kills its processes, removes its network rules and deletes its run directory.
 
-On a run checked event by event, the holder nemesis paused n3 at 0.229 s, just after n3 passed its lease check for token 1. Lockers n4 and n2 then took tokens 2 to 6 and wrote them. n3 resumed at 1.237 s and wrote token 1; buggy accepted it: "resource accepted token 1 after token 6". Fenced meets the same fault and rejects the write ("rejected stale write, token 1 (highest 5)"). `cli/tests/real.rs` checks both (Linux only). raft-kv, partitions (iptables) and network delay (tc netem) come next.
+On a run checked event by event, the holder nemesis paused n3 at 0.229 s, just after n3 passed its lease check for token 1. Lockers n4 and n2 then took tokens 2 to 6 and wrote them. n3 resumed at 1.237 s and wrote token 1; buggy accepted it: "resource accepted token 1 after token 6". Fenced meets the same fault and rejects the write ("rejected stale write, token 1 (highest 5)").
+
+A raft-kv run (correct, `--nemesis all --seed 3`, 20 s), checked against its record the same way:
+- n2 had led term 1 since 0.175 s. At 1.773 s the nemesis cut n0 and n1 off from n2, n3 and n4.
+- n2 still had a majority. It answered the clients' operations 123 to 233, each within 1.2 ms.
+- Cut off, n1 and n0 called elections for terms 2 to 12. Two votes out of five never win.
+- The heal came at 3.257 s. n1's vote requests from the cut reached n3 and n4 at 3.442 s and n2 at 3.446 s, about 185 ms late (most likely TCP's retransmission timer, which backs off during a cut). n2 stepped down to term 12.
+- n1 could not win, because its log stopped at entry 103 and theirs at 216. n4 won term 13 at 3.669 s. Until then the clients got `NotLeader` (operations 234 to 249); from 3.726 s n4 answered.
+- The verdict: 1,040 operations (1,023 answered, 129 of them `NotLeader`, and 17 pending), linearizable. The run also had 6 pauses, 2 crashes, 2 more partitions and 3 netem faults.
+
+`cli/tests/real.rs` checks lock-service and raft-kv under real faults, and the cleanup after SIGKILL and SIGINT during a pause. Publishing real-run records and showing them in the playground come later.
 
 ## The two apps
 
@@ -225,6 +242,7 @@ web/                WASM wrapper and the static playground (web/static/)
 - **The trace** records every event (sends, deliveries, drops, timers, faults, disk operations, node state snapshots) and is written as JSON lines. Its hash is the FNV-1a hash of those lines, a short fingerprint of the whole run.
 - **The CLI and WASM agree.** `web/compare.mjs` runs on every pull request in CI. It checks that the browser build and the CLI give the same outcome and trace hash for every variant of both apps on seeds 0..199 plus 453. It also checks that they produce the same shrunk scenarios for the pinned seeds, and that every gallery file replays identically in both.
 - **The playground** (`web/static/`) is plain HTML, CSS and JavaScript over the WASM build, with hunt and shrink in a Web Worker. It is deployed to GitHub Pages and needs no server. A "Swarm mode" checkbox applies to Hunt, Run and Shrink. The Hunt farm panel shows what the farm (`ops/README.md`) has found, and a click on a find replays it in swarm mode. If the farm's data cannot be fetched within 5 s, the panel shows the snapshot bundled with the site. Selecting an event marks the nodes, clients and message it involves, and hovering a node shows its state. A gallery story has a guided tour (Previous step, Next step) that moves the cluster view and timeline to each step. The URL keeps the app, variant, seed or gallery file, swarm flag and position, for example `#app=lock-service&variant=buggy&seed=11&t=4729088`; opening it restores the run, and a bad value shows a message and falls back to the defaults. The Edit faults panel adds, changes or removes faults of the run on show; Rust checks the edit, the new run is marked where it first differs from the old one, and the edited scenario shrinks and downloads as `edited.json` for `evocation replay --file`.
+- **Side by side** (in the Run panel) runs the scenario on show on another variant of the same app, with the same faults and operations, and marks the first entry where the traces differ. On the Figure 8 scenario, figure-8 and correct agree on entries 0 to 576. At entry 577 (0.86 s), figure-8's leader n0 commits entries 2 to 5, from term 1, by counting copies (its commit index goes from 1 to 5), while correct's n0 sends its next AppendEntries instead.
 
 ## Determinism rules
 
@@ -244,7 +262,7 @@ Same scenario plus same build gives a byte-identical trace. To keep that promise
 
 - **Wrong code that random faults never reach.** `figure-8` and `lease-reads` pass 10,000 random seeds and fail only with a hand-built schedule. Of the test-only bug flags, `forget_vote_on_restart` is caught only by a hand-built split-vote scenario; `commit_unvouched` by 1 generated seed in 2,000; `accept_stale_appended` by none. Hand-built files (`stale-appended.json`, `commit-unvouched.json`) catch the last two. `keep_vote_on_new_term`, a liveness bug, is caught only by a convergence test, not by an invariant. "10,000 seeds clean" says as much about the fault generator as about the code.
 - **Performance and load failures.** The checks catch wrong answers, not slow ones. With slow nodes, correct Raft stays safe while its mean answer time rises from 64.8 ms to 78.8 ms and 761 fewer operations get a real answer; nothing flags it.
-- **Your production code.** Evocation tests models written against its `Node` API, not your binaries. `evocation real` runs those same models on real processes, sockets and disks, but only for lock-service so far, with pauses and crashes only. The window of an asynchronous `fsync` still in flight is not modelled, and neither is silent data corruption.
+- **Your production code.** Evocation tests models written against its `Node` API, not your binaries. `evocation real` runs those same models on real processes, sockets and disks, but on one machine's loopback, and it injects no clock skew or disk faults. The window of an asynchronous `fsync` still in flight is not modelled, and neither is silent data corruption.
 - **Thin clients.** Clients do not retry or follow the leader hint, so most Raft operations are answered "not leader"; safety is checked on every operation that completes.
 - **Smallest failures.** The shrinker removes faults until none can go, which is not always the smallest scenario that fails.
 - **One build.** A seed means the same run only on the same build. A change to timing or message handling can move it, so pinned seeds and hand-built schedules are checked by tests.

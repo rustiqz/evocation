@@ -898,8 +898,23 @@ Plain JS, no framework, no server, as section 16.
   selection colour; the event lists mark the related rows; the node table
   marks the nodes. Hovering or tapping a node shows its state at the cursor
   under the view.
-- **Side by side**: two `run` calls on one scenario; the first entry index
-  where the traces differ is marked on both.
+- **Side by side** (R7.4, refined for `feat/m7-side-by-side`): a "Side by
+  side" block in the Run panel. "Compare with" lists the app's other
+  variants; "Run side by side" runs the scenario on show (Rust's string, so
+  a seed, a gallery file, a shrunk or an edited scenario alike) on that
+  variant. Faults a variant adds for a seed are those already in the
+  scenario, so the two runs share every fault and op. `compare.js` (pure,
+  tested in `web/side.test.mjs` against CLI traces) gives the first
+  difference with `firstDifference` and the entry to mark on each side (the
+  shorter trace's last entry if one is the start of the other). The block
+  shows both outcomes and hashes, a line naming the two entries at the
+  difference ("figure-8 #577 State ... / correct #577 Sent ..."), "Jump to
+  the difference", and two event windows, one per variant, that follow the
+  cursor: up to the difference both show the same index, after it the
+  other run shows the last entry at or before the cursor's time. The
+  difference gets a timeline marker and an outline in both windows and in
+  the main event list. A new run clears the comparison; it has no link.
+  Styles are new classes only (another branch restyles the page).
 - **Guided tour** (R7.5, `web/static/tour.js`): comment steps that start with
   a time ("0.191 s: ...", the format the gallery test enforces) become tour
   stops. A tour bar above the cluster view (Previous step, Next step, "Step k
@@ -1181,6 +1196,73 @@ and tc netem come in `feat/m9-real-raft`):
   A run that misses its timing condition is tried again, up to 3 times. A
   violation of fenced is never retried. The tests run in parallel, about
   9 s in all.
+
+**Refined for `feat/m9-real-raft`** (raft-kv, network faults, cleanup):
+- Ports: one per link, so an iptables rule on a port cuts exactly one
+  link. With `n` nodes there are `n * n` ports: node `x` accepts from peer
+  `y` on `ports[x * n + y]` and from clients on `ports[x * n + x]`. Peer
+  frames are unchanged; on a client port a request is
+  `{"client": c, "op": n, "request": ...}` and the answer
+  `{"op": n, "response": ...}`. `--port P` gives `P .. P + n * n`;
+  without it a run claims a free block of 64 ports outside the kernel's
+  ephemeral range with a lock file in the temp directory, so parallel
+  runs (the tests) never share a port, even while a crashed node's ports
+  are unbound.
+- Client process (`evocation real-client`, raft-kv only): 4 clients, each
+  one operation at a time with 20 to 100 ms between them, on keys a to c.
+  `Get`, `Put` and `Cas` as in the simulator (values `v<op>`, a `Cas`
+  expects one of the last 3 values written). A client sends to the leader
+  it last heard of (a `NotLeader` hint), else to a random node, and gives
+  up on an answer after 1 s: the operation stays pending. It prints one
+  JSON line before each send and one per answer, timed by its own
+  monotonic clock. The driver adds them to the record as `client_ops`
+  `[{op, client, node, invoked_us, request, returned}]`, and the verdict
+  is raft-kv's linearizability check (`linearizability::check_real`,
+  same rules and budget as in the simulator). Variants: `correct`,
+  `stale-reads`, `figure-8`, `lease-reads`; the others break the
+  environment, which only the simulator does.
+- Nemesis: `--nemesis` is `none` or a comma list of `holder`, `pause`,
+  `crash`, `partition`, `netem`; `random` is `pause,crash`, `both` is
+  `holder,pause,crash` (lock-service's default), `all` is every random
+  kind. raft-kv's default is `random`. Every 0.5 to 2 s one enabled random
+  kind is drawn. `partition` isolates 1 or 2 nodes from the others for
+  0.5 to 2 s (clients still reach every node); `netem` slows the links
+  into one node (delay 20 to 100 ms with jitter, loss 0 to 20 %) for
+  0.5 to 2 s; at most one of each at a time. Faults are
+  `{at_us, kind, nodes, detail}`; kinds `pause`/`resume`,
+  `crash`/`restart`, `partition`/`heal`, `netem`/`netem-end`.
+- Root: partition and netem run fixed `iptables` (a chain `EVOCATION`
+  jumped to from `INPUT -i lo`) and `tc` (a `prio` qdisc on `lo` whose
+  fourth band is `netem`, picked by `u32` port filters) commands, each
+  through `sudo -n`; the driver itself refuses to run as root. If sudo
+  refuses, the run fails before it starts and names `ops/real-sudoers`,
+  a sudoers file whose regular expressions allow exactly those commands
+  (sudo 1.9.10 or later). Setup clears what a killed run left behind; the
+  teardown runs on every exit the driver handles. `EVOCATION_SUDO` names
+  another program in place of `sudo` (tests use a fake that logs).
+- Cleanup: nodes and the client start under `setpriv --pdeathsig KILL`
+  when that works, so the kernel kills them, paused or not, when the
+  driver dies. SIGINT, SIGTERM and SIGHUP set a flag (a minimal handler
+  through libc's `signal`, no new crate); the driver then stops as on an
+  error: processes killed, network rules removed, run directory deleted
+  (a guard, so a panic deletes it too) and its port lock file. Only
+  SIGKILL leaves the directory, the lock file and the rules behind; the
+  next run clears the rules and takes over the lock file. The driver logs spawns (with pids) and faults on
+  stderr.
+- Disk files store a value as a JSON string when it is UTF-8 (raft-kv's
+  state is JSON) and as a byte array otherwise.
+- Tests (`cli/tests/real.rs`): raft-kv correct with `random` for 8 s
+  holds with answered operations and at least one fault; figure-8
+  reports a linearizability verdict; killing the driver with SIGKILL, or
+  sending it SIGINT, during a pause leaves no node process (and SIGINT
+  removes the run directory); with partition and netem through a fake
+  sudo the driver issues only commands that `ops/real-sudoers` allows
+  (`ops/real-sudoers.test.mjs`) and tears them down. The real root faults
+  run only with `EVOCATION_REAL_ROOT=1` and sudo allowed; otherwise that
+  test prints why it skipped. `check.sh` runs `visudo -c` on the file
+  when visudo exists.
+- Publishing real-run records and showing them in the playground are a
+  follow-up (`feat/m9-real-publish`).
 
 ## 24. Library use and testing (M10)
 - `cli` becomes a library plus a thin binary: `pub fn main_with(apps:

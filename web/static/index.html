@@ -228,6 +228,36 @@
           <ol id="messages" class="events"></ol>
         </div>
       </div>
+
+      <!-- Side by side (R7.4): the scenario on show, run on another variant. -->
+      <div id="side" class="side-block">
+        <h3>Side by side</h3>
+        <p class="muted hint">Runs the scenario on show, with the same faults and operations, on
+          another variant, and marks the first entry where the two traces differ.</p>
+        <div class="row">
+          <label>Compare with <select id="side-variant"></select></label>
+          <button id="side-run" type="button">Run side by side</button>
+          <span id="side-status" class="muted"></span>
+        </div>
+        <div id="side-body" hidden>
+          <p class="row side-text"><span id="side-text"></span>
+            <button id="to-side-diff" type="button">Jump to the difference</button></p>
+          <div class="columns">
+            <div>
+              <h3 id="side-a-title"></h3>
+              <p id="side-a-outcome"></p>
+              <ol id="side-a" class="events side-events"></ol>
+            </div>
+            <div>
+              <h3 id="side-b-title"></h3>
+              <p id="side-b-outcome"></p>
+              <ol id="side-b" class="events side-events"></ol>
+            </div>
+          </div>
+          <p class="muted">CLI: <code id="side-cli"></code>
+            <a id="download-side" download="scenario.json">Download scenario.json</a></p>
+        </div>
+      </div>
     </section>
 
   </main>
