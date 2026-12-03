@@ -90,7 +90,9 @@ Evocation usable by other people; it is not part of the hackathon submission.
 - R7.5 Guided tour: a gallery story steps through its timed steps, moving the
   cluster view and timeline to each one.
 - R7.6 Shareable links: app, variant, seed or gallery file, swarm flag and
-  position are kept in the URL; opening the URL restores them.
+  position are kept in the URL; opening the URL restores them. A bad or
+  unknown value shows a message and falls back to the defaults, never a
+  broken page.
 - R7.7 Polish: a first-visit explanation, keyboard shortcuts, dark mode, and a
   phone layout that includes the cluster view.
 - R7.8 Fault editing: add, change or remove faults in the current scenario and

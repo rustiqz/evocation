@@ -878,14 +878,38 @@ Plain JS, no framework, no server, as section 16.
   second: 1x is 1 ms per second, 10x and 100x are 10 and 100 ms. Timeline
   markers come from fault and violation events; a dropped message flashes for
   0.6 real seconds at any speed.
-- **Selection**: one selected event; panes highlight what it names (nodes,
-  message, request).
+- **Selection** (R7.3): one selected event; panes highlight what it names.
+  `involved(model, index)` in `model.js` gives its nodes, whether it names a
+  client, its message (paired as above) and the related entries: the other
+  end of its message (send and arrival or drop) and of its request (`Invoke`
+  and `Return`; a `Return` names the node of its `Invoke`). The cluster view
+  rings those nodes and the clients and draws the message's link in the
+  selection colour; the event lists mark the related rows; the node table
+  marks the nodes. Hovering or tapping a node shows its state at the cursor
+  under the view.
 - **Side by side**: two `run` calls on one scenario; the first entry index
   where the traces differ is marked on both.
-- **Guided tour**: comment steps that start with a time ("0.191 s: ...", the
-  format the gallery test enforces) become tour stops.
-- **URL**: `#app=A&variant=V&seed=N|file=NAME&swarm=1&t=MICROS`. Opening a URL
-  runs it and moves the cursor.
+- **Guided tour** (R7.5, `web/static/tour.js`): comment steps that start with
+  a time ("0.191 s: ...", the format the gallery test enforces) become tour
+  stops. A tour bar above the cluster view (Previous step, Next step, "Step k
+  of n" and the step's text) moves the cursor to the first entry at or after
+  the stop's time; clicking a step in the story panel does the same.
+- **URL** (R7.6, `web/static/link.js`):
+  `#app=A&variant=V&seed=N|file=NAME&swarm=1&t=MICROS`. Opening a URL
+  runs it and moves the cursor (the last entry at or before `t`). The page
+  writes the URL with `history.replaceState` after each run and cursor move
+  (at most every 300 ms), so no history entry per step; `swarm` only when on,
+  `t` only with a seed or file. A shrunk scenario has no link: the URL then
+  keeps only app, variant and swarm. Editing the hash on an open page opens
+  the new link (not while a job runs). Parsing falls back value by value and
+  lists every problem in a notice: unknown keys and repeated keys are
+  ignored; an unknown app or variant shows the defaults (first app, its first
+  variant) and runs nothing; a seed must be a u64 in decimal (leading zeros
+  dropped); a file names its own app and variant (a different `app` or
+  `variant` is reported, `swarm=1` is turned off); a seed and a file together
+  run neither; `swarm` is `1` or `0`; `t` is whole microseconds, clamped to
+  the run's end with a message. Tests in `web/link.test.mjs` run against the
+  real catalogue (`evocation list` and the gallery manifest).
 - **Fault editing**: edits the scenario JSON's fault list in a form, then
   `run`s again; the divergence mark as in side by side.
 - **Swarm**: `hunt`, `run` and `shrink` take a swarm flag (a "Swarm mode"
