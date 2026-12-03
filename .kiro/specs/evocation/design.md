@@ -898,8 +898,23 @@ Plain JS, no framework, no server, as section 16.
   selection colour; the event lists mark the related rows; the node table
   marks the nodes. Hovering or tapping a node shows its state at the cursor
   under the view.
-- **Side by side**: two `run` calls on one scenario; the first entry index
-  where the traces differ is marked on both.
+- **Side by side** (R7.4, refined for `feat/m7-side-by-side`): a "Side by
+  side" block in the Run panel. "Compare with" lists the app's other
+  variants; "Run side by side" runs the scenario on show (Rust's string, so
+  a seed, a gallery file, a shrunk or an edited scenario alike) on that
+  variant. Faults a variant adds for a seed are those already in the
+  scenario, so the two runs share every fault and op. `compare.js` (pure,
+  tested in `web/side.test.mjs` against CLI traces) gives the first
+  difference with `firstDifference` and the entry to mark on each side (the
+  shorter trace's last entry if one is the start of the other). The block
+  shows both outcomes and hashes, a line naming the two entries at the
+  difference ("figure-8 #577 State ... / correct #577 Sent ..."), "Jump to
+  the difference", and two event windows, one per variant, that follow the
+  cursor: before the difference both show the same index, after it the
+  other run shows the last entry at or before the cursor's time. The
+  difference gets a timeline marker and an outline in both windows and in
+  the main event list. A new run clears the comparison; it has no link.
+  Styles are new classes only (another branch restyles the page).
 - **Guided tour** (R7.5, `web/static/tour.js`): comment steps that start with
   a time ("0.191 s: ...", the format the gallery test enforces) become tour
   stops. A tour bar above the cluster view (Previous step, Next step, "Step k
