@@ -7,7 +7,9 @@
 // - All text is set with textContent, never innerHTML.
 
 import { age, loadFarm, recentFinds } from "./farm.js";
-import { buildModel, clusterAt, indexAt } from "./model.js";
+import { formatLink, parseLink } from "./link.js";
+import { buildModel, clusterAt, indexAt, involved } from "./model.js";
+import { entryForStop, storySteps } from "./tour.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -119,13 +121,6 @@ function describeFault({ at, fault }) {
   return `at ${seconds(at)}: ${kind} ${parts.join(", ")}`;
 }
 
-// The node an entry is about (for the state "changed" mark), if any.
-function entryNode(ev) {
-  if ("node" in ev && typeof ev.node === "number") return ev.node;
-  if (ev.type === "Delivered" && ev.to && "Node" in ev.to) return ev.to.Node;
-  return null;
-}
-
 // One trace event as a line of text.
 function describeEvent(ev) {
   const n = `n${ev.node}`;
@@ -195,8 +190,10 @@ function chooseApp() {
 // `scenario` is an opaque string, passed to `run` exactly as received.
 let scenarios = [];
 
-// The story on show: { item, run } where `run` is the run it belongs to.
-// Its steps only move the timeline while that run is the one shown.
+// The story on show: { item, run, stops, stop }. `run` is the run it belongs
+// to: its steps only move the timeline while that run is the one shown.
+// `stops` are its timed steps, { line, time, li }, and `stop` the one the
+// guided tour is on (-1 before the first).
 let story = null;
 
 function fillScenarios() {
@@ -213,52 +210,73 @@ function fillScenarios() {
 function clearStory() {
   story = null;
   $("story-panel").hidden = true;
+  $("tour").hidden = true;
   $("scenario").value = "";
-}
-
-// "2.161 s: ..." -> 2161000 (microseconds); null if the line has no time.
-function stepTime(line) {
-  const m = /^(\d+)\.(\d{3}) s: /.exec(line);
-  return m ? Number(m[1]) * 1e6 + Number(m[2]) * 1e3 : null;
 }
 
 async function doScenario() {
   const index = $("scenario").value;
   if (index === "") return clearStory();
-  const item = scenarios[Number(index)];
+  await showScenario(scenarios[Number(index)]);
+}
+
+// Show a gallery scenario: its story, then its run in the timeline.
+async function showScenario(item) {
   // Set the app and variant the scenario is for, as if picked by hand.
   $("app").value = item.app;
   chooseApp();
   $("variant").value = item.variant;
-  $("scenario").value = index; // chooseApp cleared it
+  $("scenario").value = String(scenarios.indexOf(item)); // chooseApp cleared it
 
   const cli = `evocation replay --app ${item.app} --variant ${item.variant} --file ${item.path}`;
-  const [title, expected, ...steps] = item.comment;
+  const [title, expected] = item.comment;
   setText("story-title", title);
   setText("story-expected", expected ?? "");
   setText("story-cli", cli);
-  $("story").replaceChildren(...steps.map((line) => {
-    const time = stepTime(line);
+  const stops = [];
+  $("story").replaceChildren(...storySteps(item.comment).map(({ line, time }) => {
     if (time === null) return el("li", null, line);
+    const k = stops.length;
     const button = el("button", null, line);
     button.type = "button";
-    button.addEventListener("click", () => showStep(button, time));
-    return el("li", null, button);
+    button.addEventListener("click", () => goToStop(k));
+    const li = el("li", null, button);
+    stops.push({ line, time, li });
+    return li;
   }));
   $("story-panel").hidden = false;
 
-  await runSource(item, item.scenario, `scenario ${item.name}`, cli, { fromGallery: true });
-  story = { item, run };
+  await runSource(item, item.scenario, `scenario ${item.name}`, cli,
+    { fromGallery: true, link: { file: item.name } });
+  story = { item, run, stops, stop: -1 };
+  renderTour();
 }
 
-// Select the first trace entry at or after `time` and bring it into view.
-function showStep(button, time) {
-  if (!story || story.run !== run) return;
-  const at = run.entries.findIndex((e) => e.time >= time);
-  select(at === -1 ? run.entries.length - 1 : at);
-  for (const li of $("story").children) li.classList.remove("current");
-  button.parentElement.classList.add("current");
-  $("timeline").scrollIntoView({ block: "nearest", behavior: "smooth" });
+// The guided tour (R7.5): go to stop `k` of the story. The cursor moves to
+// the first entry at or after the step's time, so the cluster view, the
+// event list and the node table all show that moment, and the tour bar
+// above them says which step it is.
+function goToStop(k) {
+  if (!story || story.run !== run || k < 0 || k >= story.stops.length) return;
+  pause();
+  story.stop = k;
+  select(entryForStop(run.entries, story.stops[k].time));
+  story.stops.forEach(({ li }, i) => li.classList.toggle("current", i === k));
+  renderTour();
+  $("tour").scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
+function renderTour() {
+  const shown = story !== null && story.run === run && story.stops.length > 0;
+  $("tour").hidden = !shown;
+  if (!shown) return;
+  const { stops, stop } = story;
+  setText("tour-step", stop < 0
+    ? `Guided tour: ${stops.length} steps. Next goes to the first.`
+    : `Step ${stop + 1} of ${stops.length}`);
+  setText("tour-text", stop < 0 ? story.item.comment[0] : stops[stop].line);
+  $("tour-prev").disabled = stop <= 0;
+  $("tour-next").disabled = stop >= stops.length - 1;
 }
 
 // What the inputs ask for. `swarm` applies to seeds: a seed with it is a
@@ -275,6 +293,7 @@ const seedArgs = (app, variant, seed, swarm) =>
 function clearResults() {
   pause();
   clearStory();
+  shownLink = null;
   $("shrink-panel").hidden = true;
   $("run-panel").hidden = true;
   setText("hunt-status", "Checks seeds in order and stops at the lowest failing one.");
@@ -352,15 +371,17 @@ async function doHunt() {
   status("hunt-status", `lowest failing seed: ${seed} (${took} s). ${describeOutcome(outcome)}`);
   $("seed").value = seed;
   await runSource({ app, variant }, seed, seedLabel(seed, swarm),
-    `evocation run ${seedArgs(app, variant, seed, swarm)}`, { swarm });
+    `evocation run ${seedArgs(app, variant, seed, swarm)}`, { swarm, link: { seed, swarm } });
 }
 
 // ----- run -----
 
 // The run on show. `index` is the selected entry and `time` the cursor's
 // virtual time in microseconds: the entry's own time after a click, anything
-// between two entries during playback. `model` is model.js's view of it.
-let run = null; // { entries, outcome, summary, index, time, model }
+// between two entries during playback. `model` is model.js's view of it,
+// `focus` what the selected entry involves (model.js `involved`) and `view`
+// the cluster as last drawn.
+let run = null; // { entries, outcome, summary, index, time, model, focus, view }
 
 async function doRun() {
   const { app, variant, swarm } = target();
@@ -368,20 +389,23 @@ async function doRun() {
   // The shrink panel belongs to one seed; running another one hides it.
   if (shrunk && (shrunk.seed !== seed || shrunk.swarm !== swarm)) clearShrink();
   await runSource({ app, variant }, seed, seedLabel(seed, swarm),
-    `evocation run ${seedArgs(app, variant, seed, swarm)}`, { swarm });
+    `evocation run ${seedArgs(app, variant, seed, swarm)}`, { swarm, link: { seed, swarm } });
 }
 
 // Run `source`, a seed string or a scenario string (both go to the worker as
 // is), for an explicit app and variant, and show it in the timeline. `swarm`
 // is for seeds only. Any other run than a gallery scenario's takes the story
-// off the page.
-async function runSource({ app, variant }, source, label, cli, { fromGallery = false, swarm = false } = {}) {
+// off the page. `link` is what a shareable link needs to rebuild the run
+// (`{ seed, swarm }` or `{ file }`); without it (a shrunk scenario) the URL
+// keeps only the app, variant and swarm flag.
+async function runSource({ app, variant }, source, label, cli, { fromGallery = false, swarm = false, link = null } = {}) {
   if (!fromGallery) clearStory();
   status("seed-status", `running ${label}...`, true);
   const result = await call("run", [app, variant, source, swarm]);
   status("seed-status", "");
   pause();
-  run = { ...result, index: 0, time: 0, model: buildModel(result.entries, result.summary.nodes) };
+  run = { ...result, index: 0, time: 0, model: buildModel(result.entries, result.summary.nodes), focus: null, view: null };
+  shownLink = link && { app, variant, swarm: false, seed: null, file: null, ...link };
   const violation = result.outcome.kind === "violation";
   setText("run-title", `${app} (${variant}), ${label}: ${result.summary.nodes} nodes, ` +
     `${result.summary.faults.length} faults, deadline ${seconds(result.summary.deadline)}`);
@@ -398,6 +422,8 @@ async function runSource({ app, variant }, source, label, cli, { fromGallery = f
   $("run-panel").hidden = false;
   // Land on the failure: that is what there is to see.
   select(violation ? result.outcome.event_index : 0);
+  renderTour();
+  writeLink();
 }
 
 // ----- shrink -----
@@ -465,6 +491,7 @@ function select(index) {
   run.index = Math.max(0, Math.min(last, index));
   run.time = run.entries[run.index].time;
   renderTimeline();
+  scheduleLink();
 }
 
 // Move the cursor to a virtual time (the timeline, playback). The selected
@@ -479,6 +506,7 @@ function setTime(time) {
   } else {
     renderCursor();
   }
+  scheduleLink();
 }
 
 // The time of the last entry: where the timeline ends.
@@ -486,7 +514,10 @@ function endTime() {
   return run.entries[run.entries.length - 1].time;
 }
 
+// One row of an event list. Rows about the selected entry's message or
+// request (its send and arrival, or its Invoke and Return) are marked.
 function entryRow(i, entry, extraClass) {
+  if (run.focus.related.includes(i)) extraClass = `${extraClass} related`.trim();
   const row = el("li", extraClass,
     el("span", "index", `#${i}`),
     el("span", "time", seconds(entry.time)),
@@ -499,6 +530,7 @@ function entryRow(i, entry, extraClass) {
 function renderTimeline() {
   const { entries, index } = run;
   const entry = entries[index];
+  run.focus = involved(run.model, index);
   $("slider").value = String(index);
   $("jump").value = String(index);
   setText("position", `entry ${index} of ${entries.length - 1}, time ${seconds(entry.time)}`);
@@ -540,16 +572,17 @@ function renderNodes() {
       case "Resume": node.paused = false; break;
     }
   }
-  const touched = entryNode(entries[index].event);
-  $("nodes").replaceChildren(...nodes.map((node, id) => nodeCard(id, node, id === touched)));
+  const named = run.focus.nodes;
+  $("nodes").replaceChildren(...nodes.map((node, id) => nodeCard(id, node, named.includes(id))));
 }
 
-function nodeCard(id, { state, down, paused }, changed) {
+// A node's card. `marked`: the selected entry involves it.
+function nodeCard(id, { state, down, paused }, marked) {
   const role = state?.role ? ` ${state.role}` : "";
   const title = el("div", "name", `n${id}${role}`);
   if (down) title.append(el("span", "flag", "down"));
   if (paused) title.append(el("span", "flag", "paused"));
-  const card = el("div", `node${down ? " down" : ""}${changed ? " changed" : ""}`, title);
+  const card = el("div", `node${down ? " down" : ""}${marked ? " involved" : ""}`, title);
   if (state && typeof state === "object") {
     const fields = el("dl");
     for (const [key, value] of Object.entries(state)) {
@@ -670,9 +703,14 @@ function along(a, b, f, side) {
   return { x: a.x + dx * f - (dy / length) * side, y: a.y + dy * f + (dx / length) * side };
 }
 
+// The selected entry's nodes, clients and message are marked (R7.3): a ring
+// around each node and the clients, its message's link drawn in the
+// selection colour, and the message itself larger if still in flight.
 function renderCluster() {
   const count = run.summary.nodes;
   const view = clusterAt(run.model, run.time, run.index, FLASH_SECONDS * speed());
+  run.view = view;
+  const { focus } = run;
   const at = (key) => place(key, count);
   const parts = [];
 
@@ -691,16 +729,25 @@ function renderCluster() {
     line.append(svg("title", {}, `${from} -> ${to} cut`));
     parts.push(line);
   }
+  if (focus.message !== null) {
+    const m = run.model.messages[focus.message];
+    const p = at(m.from);
+    const q = at(m.to);
+    parts.push(svg("line", { class: "selected-link", x1: p.x, y1: p.y, x2: q.x, y2: q.y }));
+  }
 
   // The clients, then the nodes.
   const c = at("c");
+  if (focus.clients) parts.push(svg("rect", { class: "ring", x: c.x - 11, y: c.y - 11, width: 22, height: 22 }));
   parts.push(svg("rect", { class: "client", x: c.x - 6, y: c.y - 6, width: 12, height: 12 }));
   parts.push(svg("text", { class: "sub", x: c.x, y: c.y + 22 }, "clients"));
   for (const node of view.nodes) {
     const p = at(`n${node.id}`);
-    const group = svg("g", { class: `node ${node.status}` });
+    const group = svg("g", { class: `node ${node.status}`, "data-node": node.id });
     // The role goes in an attribute, never a class name: it is app text.
     if (node.role !== null) group.setAttribute("data-role", String(node.role));
+    // The ring stays outside the group, so the role colours never fill it.
+    if (focus.nodes.includes(node.id)) parts.push(svg("circle", { class: "ring", cx: p.x, cy: p.y, r: NODE + 5 }));
     group.append(svg("circle", { cx: p.x, cy: p.y, r: NODE }));
     group.append(svg("text", { class: "name", x: p.x, y: p.y }, `n${node.id}`));
     // Role and term (or why there is none) under the node.
@@ -715,7 +762,11 @@ function renderCluster() {
   // happened (at the sender for a random loss, at the receiver otherwise).
   for (const m of view.inFlight) {
     const p = along(at(m.from), at(m.to), m.progress, 5);
-    const dot = svg("circle", { class: m.end === null ? "msg unfinished" : "msg", cx: p.x, cy: p.y, r: 4 });
+    const selected = m.id === focus.message;
+    const dot = svg("circle", {
+      class: `msg${m.end === null ? " unfinished" : ""}${selected ? " selected" : ""}`,
+      cx: p.x, cy: p.y, r: selected ? 6 : 4,
+    });
     dot.append(svg("title", {}, `${m.from} -> ${m.to} ${compact(m.payload)}`));
     parts.push(dot);
   }
@@ -731,6 +782,31 @@ function renderCluster() {
   $("cluster").replaceChildren(...parts);
   setText("in-flight", `${view.inFlight.length} in flight` +
     (view.cut.length ? `, ${view.cut.length} link${view.cut.length === 1 ? "" : "s"} cut` : ""));
+  renderHover();
+}
+
+// The node under the pointer (or last tapped), or null. Kept across
+// redraws: playback replaces the SVG many times a second.
+let hovered = null;
+
+// Hovering a node shows its state at the cursor, as the cluster view has it.
+function renderHover() {
+  const box = $("node-hover");
+  const node = hovered === null ? undefined : run?.view?.nodes[hovered];
+  if (!node) {
+    box.replaceChildren(el("span", "muted", "Hover over a node (or tap it) to see its state here."));
+    return;
+  }
+  const status = { down: node.status === "crashed", paused: node.status === "paused" };
+  box.replaceChildren(nodeCard(node.id, { state: node.state, ...status }, run.focus.nodes.includes(node.id)));
+}
+
+function hoverAt(target) {
+  const group = target instanceof Element ? target.closest("g.node") : null;
+  const id = group ? Number(group.dataset.node) : null;
+  if (id === hovered) return;
+  hovered = id;
+  if (run) renderHover();
 }
 
 // The roles that occur in this run, as colour swatches under the view.
@@ -751,6 +827,75 @@ function renderLegend() {
     item("msg", "message"),
     item("drop", "dropped"),
     item("cut", "cut link"));
+}
+
+// ----- shareable links (R7.6, design 21) -----
+
+// The run on show as a link ({ app, variant, swarm, seed, file }), if a link
+// can rebuild it: a seed or a gallery file. Null for a shrunk scenario or
+// when no run is on show; the URL then keeps only the inputs.
+let shownLink = null;
+
+function currentLink() {
+  if (shownLink && run) return { ...shownLink, t: Math.floor(run.time) };
+  const { app, variant, swarm } = target();
+  return { app, variant, swarm, seed: null, file: null, t: null };
+}
+
+// Put the current link in the address bar. replaceState: moving the cursor
+// must not add a history entry per step, and it fires no hashchange.
+let linkTimer = null;
+function writeLink() {
+  clearTimeout(linkTimer);
+  linkTimer = null;
+  if (apps.length === 0) return;
+  const hash = formatLink(currentLink());
+  if (location.hash !== hash) history.replaceState(null, "", hash);
+}
+
+// The cursor moves every frame during playback: write at most every 300 ms.
+function scheduleLink() {
+  if (linkTimer === null) linkTimer = setTimeout(writeLink, 300);
+}
+
+// Open a link: set the inputs, run its seed or file, move the cursor. A bad
+// value never breaks the page: parseLink falls back to the defaults, and
+// the notice says what was wrong.
+async function openLink(hash) {
+  const { link, problems } = parseLink(hash, { apps, scenarios });
+  showLinkNotice(problems);
+  $("app").value = link.app;
+  chooseApp();
+  $("variant").value = link.variant;
+  $("swarm").checked = link.swarm;
+  if (link.file !== null) {
+    await showScenario(scenarios.find((s) => s.name === link.file));
+  } else if (link.seed !== null) {
+    $("seed").value = link.seed;
+    await doRun();
+  }
+  if (link.t !== null && run) {
+    if (link.t > endTime()) {
+      showLinkNotice([...problems, `t ${seconds(link.t)} is after the run's end; showing the end`]);
+    }
+    setTime(link.t);
+  }
+  writeLink();
+}
+
+function showLinkNotice(problems) {
+  $("link-notice").hidden = problems.length === 0;
+  $("link-problems").replaceChildren(...problems.map((p) => el("li", null, p)));
+}
+
+async function copyLink() {
+  writeLink();
+  try {
+    await navigator.clipboard.writeText(location.href);
+    setText("copy-status", "copied");
+  } catch {
+    setText("copy-status", "copy the address bar's URL instead");
+  }
 }
 
 // ----- the hunt farm panel (design 22, R8.3) -----
@@ -818,11 +963,20 @@ async function replayFind({ app, variant, seed }) {
 // ----- wiring -----
 
 function wire() {
-  $("app").addEventListener("change", chooseApp);
-  $("variant").addEventListener("change", clearResults);
+  $("app").addEventListener("change", () => {
+    chooseApp();
+    writeLink();
+  });
+  $("variant").addEventListener("change", () => {
+    clearResults();
+    writeLink();
+  });
   // A seed means another scenario with swarm than without: an earlier
   // shrink result no longer matches the inputs.
-  $("swarm").addEventListener("change", clearShrink);
+  $("swarm").addEventListener("change", () => {
+    clearShrink();
+    writeLink();
+  });
   $("scenario").addEventListener("change", () => job(doScenario, "seed-status"));
   $("hunt").addEventListener("click", () => job(doHunt, "hunt-status"));
   $("run").addEventListener("click", () => job(doRun, "seed-status"));
@@ -830,6 +984,22 @@ function wire() {
   $("replay-shrunk").addEventListener("click", () => job(doReplayShrunk, "seed-status"));
   // The running job's status lines then say "stopped" (see `job`).
   $("stop").addEventListener("click", stopWorker);
+
+  $("tour-prev").addEventListener("click", () => story && goToStop(story.stop - 1));
+  $("tour-next").addEventListener("click", () => story && goToStop(story.stop + 1));
+  $("copy-link").addEventListener("click", copyLink);
+  $("link-dismiss").addEventListener("click", () => showLinkNotice([]));
+  // A link edited or pasted into the address bar of an open page.
+  window.addEventListener("hashchange", () => {
+    if (!$("stop").disabled) {
+      showLinkNotice(["the link changed while a job was running, so it was not opened; stop the job, then open it again"]);
+      return;
+    }
+    job(() => openLink(location.hash), "seed-status");
+  });
+  // Hovering (or tapping) a node in the cluster view shows its state.
+  $("cluster").addEventListener("pointerover", (e) => hoverAt(e.target));
+  $("cluster").addEventListener("pointerleave", () => hoverAt(null));
 
   $("first").addEventListener("click", () => select(0));
   $("prev").addEventListener("click", () => select(run.index - 1));
@@ -879,7 +1049,11 @@ async function main() {
   } finally {
     setBusy(false);
   }
-  renderFarm(await farm);
+  // Drawn once the app list is in (it decides which finds can replay), and
+  // without waiting for it: a link opens at once.
+  farm.then(renderFarm);
+  // Open the page's own link, if it has one.
+  if (apps.length > 0 && location.hash.length > 1) await job(() => openLink(location.hash), "seed-status");
 }
 
 main();

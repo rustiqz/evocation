@@ -23,6 +23,12 @@
   <main>
     <!-- First in <main> and sticky (see style.css): visible wherever the page is scrolled. -->
     <p id="error" class="error" role="alert" hidden></p>
+    <!-- What was wrong with the link the page was opened with (R7.6). -->
+    <div id="link-notice" class="notice" role="status" hidden>
+      <p>This link could not be opened exactly as written. The page shows what it could:</p>
+      <ul id="link-problems"></ul>
+      <button id="link-dismiss" type="button">OK</button>
+    </div>
 
     <section id="setup" class="panel">
       <h2>App</h2>
@@ -122,6 +128,9 @@
       <p id="run-outcome"></p>
       <p>Trace hash <code id="run-hash"></code>, <span id="run-count"></span> entries.
         CLI: <code id="run-cli"></code></p>
+      <p class="row"><button id="copy-link" type="button"
+        title="The page's URL opens this run at the current position">Copy link</button>
+        <span id="copy-status" class="muted"></span></p>
 
       <div class="row controls">
         <button id="first" title="First entry">|&lt;</button>
@@ -154,6 +163,17 @@
       <p class="muted hint">1x plays 1 ms of virtual time per second. Markers show the faults
         and the violation; click one to jump to it.</p>
 
+      <!-- The guided tour of a gallery story (R7.5): one step at a time, with
+           the cluster view and the events right below. -->
+      <div id="tour" class="tour" hidden>
+        <div class="row">
+          <button id="tour-prev" type="button">Previous step</button>
+          <button id="tour-next" type="button">Next step</button>
+          <strong id="tour-step"></strong>
+        </div>
+        <p id="tour-text"></p>
+      </div>
+
       <div class="columns">
         <div>
           <h3>Cluster</h3>
@@ -161,9 +181,12 @@
             aria-label="The cluster: nodes on a circle, the clients in the middle, messages moving along links"></svg>
           <p id="in-flight" class="muted"></p>
           <p id="legend" class="legend"></p>
+          <div id="node-hover" class="nodes hover"></div>
         </div>
         <div>
           <h3>Events</h3>
+          <p class="muted hint">Selecting an event marks the nodes, the clients and the message it
+            involves; rows about the same message or request are marked too.</p>
           <ol id="timeline" class="events"></ol>
         </div>
       </div>

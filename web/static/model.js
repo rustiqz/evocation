@@ -38,10 +38,14 @@ const linkOf = (from, to) => {
 // Everything about a run that does not depend on the cursor, worked out once.
 //
 // messages: every message, in send order:
-//   { from, to, payload, sent, sentIndex, end, endIndex, dropped, reason }
-//   `from` and `to` are endpoint keys. `end` and `endIndex` are the time and
+//   { id, from, to, payload, sent, sentIndex, end, endIndex, dropped, reason }
+//   `id` is its place in this list. `from` and `to` are endpoint keys. `end` and `endIndex` are the time and
 //   entry of its arrival or drop, or null if the trace ends first.
 // markers: [{ index, time, type, event }] for every fault and the violation.
+// messageAt: entry index -> id of the message sent, duplicated, delivered or
+//   dropped there.
+// requests: "client/op" -> { invoke, ret }, the entry indices of a client
+//   request and of its answer (ret null if it never returns).
 //
 // How sends and arrivals pair up. The trace does not name messages, so they
 // are matched on each link (from, to), oldest first:
@@ -71,12 +75,14 @@ export function buildModel(entries, nodeCount) {
   const steps = networkSteps(entries, nodeCount);
   const groups = needs(steps);
   const messages = [];
+  const messageAt = new Map();
   const queues = new Map(); // link -> [{ message, group }] in flight, oldest first
 
   const arrive = (q, at, time, index, reason = null) => {
     const [{ message, group }] = q.splice(at, 1);
     group.inFlight--;
     Object.assign(message, { end: time, endIndex: index, dropped: reason !== null, reason });
+    messageAt.set(index, message.id);
   };
 
   for (const step of steps) {
@@ -88,10 +94,11 @@ export function buildModel(entries, nodeCount) {
     switch (step.kind) {
       case "send": {
         const message = {
-          from: endpointKey(step.from), to: endpointKey(step.to), payload: step.payload,
+          id: messages.length, from: endpointKey(step.from), to: endpointKey(step.to), payload: step.payload,
           sent: time, sentIndex: index, end: null, endIndex: null, dropped: false, reason: null,
         };
         messages.push(message);
+        messageAt.set(index, message.id);
         q.push({ message, group });
         group.seen++;
         group.inFlight++;
@@ -117,7 +124,60 @@ export function buildModel(entries, nodeCount) {
     }
   }
 
-  return { entries, nodeCount, messages, markers };
+  const requests = new Map();
+  entries.forEach(({ event: ev }, index) => {
+    if (ev.type !== "Invoke" && ev.type !== "Return") return;
+    const key = `${ev.id.client}/${ev.id.op}`;
+    if (!requests.has(key)) requests.set(key, { invoke: null, ret: null });
+    requests.get(key)[ev.type === "Invoke" ? "invoke" : "ret"] = index;
+  });
+
+  return { entries, nodeCount, messages, markers, messageAt, requests };
+}
+
+// What the entry at `index` is about, for the linked panes (R7.3):
+//   nodes:   ids of the nodes it names, ascending
+//   clients: whether it names a client
+//   message: id of its message (see buildModel), or null
+//   related: other entries about the same message (its send and its
+//            arrival or drop) or request (its Invoke and Return), ascending
+export function involved(model, index) {
+  const ev = model.entries[index].event;
+  const nodes = new Set();
+  let clients = false;
+  const related = new Set();
+  const add = (e) => {
+    if ("Node" in e) nodes.add(e.Node);
+    else clients = true;
+  };
+
+  if (typeof ev.node === "number") nodes.add(ev.node);
+  if (ev.from) add(ev.from);
+  if (ev.to) add(ev.to);
+  for (const [a, b] of ev.links ?? []) {
+    add(a);
+    add(b);
+  }
+
+  const message = model.messageAt.get(index) ?? null;
+  if (message !== null) {
+    const m = model.messages[message];
+    related.add(m.sentIndex);
+    if (m.endIndex !== null) related.add(m.endIndex);
+  }
+  if (ev.type === "Invoke" || ev.type === "Return") {
+    clients = true;
+    const { invoke, ret } = model.requests.get(`${ev.id.client}/${ev.id.op}`);
+    related.add(invoke);
+    if (ret !== null) related.add(ret);
+    // A Return does not name the node; its request's Invoke does.
+    if (invoke !== null) nodes.add(model.entries[invoke].event.node);
+  }
+  related.delete(index);
+  related.delete(null);
+  const ascending = (set) => [...set].sort((a, b) => a - b);
+  // (A request to a node that does not exist names no node that is drawn.)
+  return { nodes: ascending(nodes).filter((n) => n < model.nodeCount), clients, message, related: ascending(related) };
 }
 
 // The trace's network events, one step each, in order:
