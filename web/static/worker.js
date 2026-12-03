@@ -3,7 +3,8 @@
 // this worker and starting a fresh one.
 //
 // Messages in:  { id, op: "list_apps" | "list_scenarios" | "run" | "shrink", args: [...] }
-//               { id, op: "hunt", args: { app, variant, start, count } }
+//               { id, op: "hunt", args: { app, variant, start, count, swarm } }
+// `run` and `shrink` take [app, variant, source, swarm].
 // Messages out: { id, progress: { checked, next } }   (hunt only)
 //               { id, reply }   reply is the wrapper's JSON text, unparsed
 
@@ -31,12 +32,12 @@ self.onmessage = async ({ data: { id, op, args } }) => {
 
 // Hunt `count` seeds from `start` (a decimal string), chunk by chunk, in order,
 // so the first failure found is the lowest. Seeds stay strings throughout.
-function huntInChunks(id, { app, variant, start, count }) {
+function huntInChunks(id, { app, variant, start, count, swarm }) {
   let next = start;
   let checked = 0;
   while (checked < count) {
     const n = Math.min(CHUNK, count - checked);
-    const text = hunt(app, variant, next, n);
+    const text = hunt(app, variant, next, n, swarm);
     const reply = JSON.parse(text);
     checked += n;
     // Done on an error, a failure, or after the very last seed there is.

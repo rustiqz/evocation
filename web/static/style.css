@@ -165,3 +165,22 @@ button:disabled { cursor: default; }
 .swatch.msg { width: 0.5rem; height: 0.5rem; background: var(--cv-msg); }
 .swatch.drop { background: var(--cv-drop); }
 .swatch.cut { width: 1.2rem; height: 0; border-radius: 0; border-top: 2px dashed var(--cv-cut); background: none; }
+
+/* ----- the hunt farm panel ----- */
+/* The table scrolls sideways inside its panel on a narrow screen. */
+.table-wrap { overflow-x: auto; }
+.farm { border-collapse: collapse; font-size: 0.85rem; width: 100%; }
+.farm th, .farm td { text-align: left; padding: 0.15rem 0.6rem 0.15rem 0; border-bottom: 1px solid var(--line);
+  vertical-align: top; }
+.farm td.count { text-align: right; font-variant-numeric: tabular-nums; }
+/* Names and counts never break; only the invariant list wraps, between
+   entries, and the table scrolls sideways if it is still too wide. */
+.farm th, .farm td { white-space: nowrap; overflow-wrap: normal; }
+.farm td.invariants { white-space: normal; min-width: 12rem; font-family: ui-monospace, monospace;
+  font-size: 0.8rem; }
+.finds { margin: 0.25rem 0; padding-left: 1.5rem; }
+.finds li { margin: 0.2rem 0; }
+.finds button { display: block; width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere;
+  background: white; border: 1px solid var(--line); border-radius: 4px; }
+.finds button:hover, .finds button:focus-visible { border-color: var(--accent); }
+.snapshot { color: var(--bad); }

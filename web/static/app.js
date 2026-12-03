@@ -6,6 +6,7 @@
 //   as received, never parsed and re-serialized (that would round u64 seeds).
 // - All text is set with textContent, never innerHTML.
 
+import { age, loadFarm, recentFinds } from "./farm.js";
 import { buildModel, clusterAt, indexAt } from "./model.js";
 
 const $ = (id) => document.getElementById(id);
@@ -246,7 +247,7 @@ async function doScenario() {
   }));
   $("story-panel").hidden = false;
 
-  await runSource(item, item.scenario, `scenario ${item.name}`, cli, true);
+  await runSource(item, item.scenario, `scenario ${item.name}`, cli, { fromGallery: true });
   story = { item, run };
 }
 
@@ -260,9 +261,16 @@ function showStep(button, time) {
   $("timeline").scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
+// What the inputs ask for. `swarm` applies to seeds: a seed with it is a
+// different scenario than without (design 15).
 function target() {
-  return { app: $("app").value, variant: $("variant").value };
+  return { app: $("app").value, variant: $("variant").value, swarm: $("swarm").checked };
 }
+
+// A seed's label and the CLI arguments that rebuild its scenario.
+const seedLabel = (seed, swarm) => `seed ${seed}${swarm ? ", swarm" : ""}`;
+const seedArgs = (app, variant, seed, swarm) =>
+  `--app ${app} --variant ${variant} --seed ${seed}${swarm ? " --swarm" : ""}`;
 
 function clearResults() {
   pause();
@@ -277,10 +285,11 @@ function clearResults() {
 
 // ----- busy state: one job at a time -----
 
-const ACTIONS = ["hunt", "run", "shrink", "replay-shrunk", "app", "variant", "scenario"];
+const ACTIONS = ["hunt", "run", "shrink", "replay-shrunk", "app", "variant", "scenario", "swarm"];
 
 function setBusy(busy) {
   for (const id of ACTIONS) $(id).disabled = busy;
+  for (const button of $("farm-finds").querySelectorAll("button")) button.disabled = busy;
   $("stop").disabled = !busy;
 }
 
@@ -321,16 +330,17 @@ async function job(work, line) {
 // ----- hunt -----
 
 async function doHunt() {
-  const { app, variant } = target();
+  const { app, variant, swarm } = target();
   const start = $("hunt-start").value.trim();
   const count = Number($("hunt-count").value.trim());
   if (!Number.isSafeInteger(count) || count < 1 || count > 1_000_000) {
     throw new Error("Seeds must be a whole number from 1 to 1000000");
   }
   clearShrink(); // a new hunt makes any earlier shrink result stale
-  status("hunt-status", `hunting ${app} (${variant}) from seed ${start}...`, true);
+  const mode = swarm ? ", swarm" : "";
+  status("hunt-status", `hunting ${app} (${variant}${mode}) from seed ${start}...`, true);
   const began = performance.now();
-  const result = await call("hunt", { app, variant, start, count }, ({ checked, next }) => {
+  const result = await call("hunt", { app, variant, start, count, swarm }, ({ checked, next }) => {
     status("hunt-status", `checked ${checked} of ${count} seeds (next: ${next})...`, true);
   });
   const took = ((performance.now() - began) / 1000).toFixed(1);
@@ -341,8 +351,8 @@ async function doHunt() {
   const { seed, outcome } = result.found;
   status("hunt-status", `lowest failing seed: ${seed} (${took} s). ${describeOutcome(outcome)}`);
   $("seed").value = seed;
-  await runSource({ app, variant }, seed, `seed ${seed}`,
-    `evocation run --app ${app} --variant ${variant} --seed ${seed}`);
+  await runSource({ app, variant }, seed, seedLabel(seed, swarm),
+    `evocation run ${seedArgs(app, variant, seed, swarm)}`, { swarm });
 }
 
 // ----- run -----
@@ -353,21 +363,22 @@ async function doHunt() {
 let run = null; // { entries, outcome, summary, index, time, model }
 
 async function doRun() {
-  const { app, variant } = target();
+  const { app, variant, swarm } = target();
   const seed = $("seed").value.trim();
   // The shrink panel belongs to one seed; running another one hides it.
-  if (shrunk && shrunk.seed !== seed) clearShrink();
-  await runSource({ app, variant }, seed, `seed ${seed}`,
-    `evocation run --app ${app} --variant ${variant} --seed ${seed}`);
+  if (shrunk && (shrunk.seed !== seed || shrunk.swarm !== swarm)) clearShrink();
+  await runSource({ app, variant }, seed, seedLabel(seed, swarm),
+    `evocation run ${seedArgs(app, variant, seed, swarm)}`, { swarm });
 }
 
 // Run `source`, a seed string or a scenario string (both go to the worker as
-// is), for an explicit app and variant, and show it in the timeline. Any
-// other run than a gallery scenario's takes the story off the page.
-async function runSource({ app, variant }, source, label, cli, fromGallery = false) {
+// is), for an explicit app and variant, and show it in the timeline. `swarm`
+// is for seeds only. Any other run than a gallery scenario's takes the story
+// off the page.
+async function runSource({ app, variant }, source, label, cli, { fromGallery = false, swarm = false } = {}) {
   if (!fromGallery) clearStory();
   status("seed-status", `running ${label}...`, true);
-  const result = await call("run", [app, variant, source]);
+  const result = await call("run", [app, variant, source, swarm]);
   status("seed-status", "");
   pause();
   run = { ...result, index: 0, time: 0, model: buildModel(result.entries, result.summary.nodes) };
@@ -391,8 +402,8 @@ async function runSource({ app, variant }, source, label, cli, fromGallery = fal
 
 // ----- shrink -----
 
-// The last shrink result: { app, variant, seed, scenario }. It keeps its own
-// app, variant and seed, so its labels and replay never depend on what the
+// The last shrink result: { app, variant, seed, swarm, scenario }. It keeps
+// its own app, variant, seed and swarm flag, so its labels and replay never depend on what the
 // inputs show now. `scenario` is an opaque string.
 let shrunk = null;
 
@@ -405,18 +416,18 @@ function clearShrink() {
 }
 
 async function doShrink() {
-  const { app, variant } = target();
+  const { app, variant, swarm } = target();
   const seed = $("seed").value.trim();
   clearShrink(); // never leave an older result up, even if this one fails
-  status("seed-status", `shrinking seed ${seed}...`, true);
+  status("seed-status", `shrinking ${seedLabel(seed, swarm)}...`, true);
   const began = performance.now();
-  const result = await call("shrink", [app, variant, seed]);
+  const result = await call("shrink", [app, variant, seed, swarm]);
   const took = ((performance.now() - began) / 1000).toFixed(1);
   status("seed-status", "");
-  shrunk = { app, variant, seed, scenario: result.scenario };
+  shrunk = { app, variant, seed, swarm, scenario: result.scenario };
 
   const { before, after } = result;
-  setText("shrink-summary", `seed ${seed} shrunk in ${took} s: ` +
+  setText("shrink-summary", `${seedLabel(seed, swarm)} shrunk in ${took} s: ` +
     `faults ${before.faults.length} -> ${after.faults.length}, ` +
     `deadline ${seconds(before.deadline)} -> ${seconds(after.deadline)}. ` +
     `Still fails: ${describeOutcome(result.outcome_after)}`);
@@ -429,14 +440,14 @@ async function doShrink() {
   // The download is the exact string from Rust, so the CLI can replay it.
   const link = $("download-shrunk");
   link.href = URL.createObjectURL(new Blob([shrunk.scenario + "\n"], { type: "application/json" }));
-  setText("shrink-cli", `evocation shrink --app ${app} --variant ${variant} --seed ${seed}`);
+  setText("shrink-cli", `evocation shrink ${seedArgs(app, variant, seed, swarm)}`);
   $("shrink-panel").hidden = false;
 }
 
 async function doReplayShrunk() {
   if (!shrunk) return;
-  const { app, variant, seed, scenario } = shrunk;
-  await runSource({ app, variant }, scenario, `shrunk scenario of seed ${seed}`,
+  const { app, variant, seed, swarm, scenario } = shrunk;
+  await runSource({ app, variant }, scenario, `shrunk scenario of ${seedLabel(seed, swarm)}`,
     `evocation replay --app ${app} --variant ${variant} --file min.json`);
 }
 
@@ -742,11 +753,76 @@ function renderLegend() {
     item("cut", "cut link"));
 }
 
+// ----- the hunt farm panel (design 22, R8.3) -----
+
+// Draw the farm's results. `loaded` is what loadFarm returned (null if
+// neither the live data nor the snapshot could be read). Only app and
+// variant names the page knows become clickable: the data comes from
+// outside, and everything from it is shown with textContent.
+function renderFarm(loaded) {
+  if (!loaded) {
+    status("farm-status", "The farm's results cannot be loaded right now. Everything else works as usual.");
+    return;
+  }
+  const { farm, snapshot, error } = loaded;
+  const total = (key) => farm.variants.reduce((sum, v) => sum + v[key], 0);
+  const when = age(farm.updated_at, Date.now());
+  const counts = `${total("seeds_searched").toLocaleString("en")} swarm seeds searched, ` +
+    `${total("failures").toLocaleString("en")} failures`;
+  const line = $("farm-status");
+  if (snapshot) {
+    line.replaceChildren(el("span", "snapshot", "Snapshot"),
+      ` bundled with the site (the live data could not be fetched: ${error}). ` +
+      `It was ${when.replace("updated ", "taken ")}: ${counts}.`);
+  } else {
+    line.textContent = `Live data, ${when}: ${counts}.`;
+  }
+
+  $("farm-table").replaceChildren(...farm.variants.map((v) => {
+    const invariants = Object.entries(v.by_invariant).map(([name, n]) => `${name} ${n}`).join(", ");
+    return el("tr", null,
+      el("td", null, v.app), el("td", null, v.variant),
+      el("td", "count", v.seeds_searched.toLocaleString("en")),
+      el("td", "count", v.failures.toLocaleString("en")),
+      el("td", "invariants", invariants || "none"));
+  }));
+
+  const known = (app, variant) => apps.some((a) => a.name === app && a.variants.includes(variant));
+  const finds = recentFinds(farm);
+  $("farm-finds").replaceChildren(...finds.map((f) => {
+    const text = `${f.app} (${f.variant}) seed ${f.seed}, swarm: ${f.invariant}`;
+    if (!known(f.app, f.variant)) return el("li", "muted", `${text} (not in this build of the site)`);
+    const button = el("button", null, text);
+    button.type = "button";
+    button.disabled = !$("stop").disabled; // a job is running: wait for it
+    button.title = `Runs evocation run ${seedArgs(f.app, f.variant, f.seed, true)}`;
+    button.addEventListener("click", () => job(() => replayFind(f), "seed-status"));
+    return el("li", null, button);
+  }));
+  if (finds.length === 0) $("farm-finds").replaceChildren(el("li", "muted", "no finds yet"));
+  $("farm-body").hidden = false;
+}
+
+// Replay a farm find: set the inputs as if picked by hand, then run the seed
+// in swarm mode.
+async function replayFind({ app, variant, seed }) {
+  $("app").value = app;
+  chooseApp();
+  $("variant").value = variant;
+  $("swarm").checked = true;
+  $("seed").value = String(seed);
+  await doRun();
+  $("run-panel").scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
 // ----- wiring -----
 
 function wire() {
   $("app").addEventListener("change", chooseApp);
   $("variant").addEventListener("change", clearResults);
+  // A seed means another scenario with swarm than without: an earlier
+  // shrink result no longer matches the inputs.
+  $("swarm").addEventListener("change", clearShrink);
   $("scenario").addEventListener("change", () => job(doScenario, "seed-status"));
   $("hunt").addEventListener("click", () => job(doHunt, "hunt-status"));
   $("run").addEventListener("click", () => job(doRun, "seed-status"));
@@ -788,6 +864,9 @@ function wire() {
 async function main() {
   startWorker();
   wire();
+  // Fetched alongside the wasm, never waited for: the rest of the page does
+  // not depend on the farm.
+  const farm = loadFarm(fetch).catch(() => null);
   setBusy(true);
   try {
     apps = await call("list_apps", []);
@@ -796,11 +875,11 @@ async function main() {
     fillScenarios();
     chooseApp();
   } catch (e) {
-    showError(e);
-    return;
+    showError(e); // the farm panel still shows, with nothing to click
   } finally {
     setBusy(false);
   }
+  renderFarm(await farm);
 }
 
 main();
