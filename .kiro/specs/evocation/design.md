@@ -417,6 +417,9 @@ panics.
   order and reports the **lowest** failing seed (violation or `EventLimit`) with
   its outcome and scenario, as the CLI does, or `null`. A seed that errors ends
   the hunt with that error. `count` is 1 to 10,000 per call.
+- `edit_faults(scenario, faults)` (R7.8, section 21): the scenario with its
+  fault list replaced by `faults` (a JSON array), after checking each one,
+  as `{scenario, summary}`.
 - `run(app, variant, source)` and `shrink(app, variant, source)`: `source` is a
   seed (decimal digits) or a scenario (JSON object). Since M8, `hunt`, `run`
   and `shrink` take a last argument `swarm` (section 21): a seed then builds
@@ -910,8 +913,34 @@ Plain JS, no framework, no server, as section 16.
   run neither; `swarm` is `1` or `0`; `t` is whole microseconds, clamped to
   the run's end with a message. Tests in `web/link.test.mjs` run against the
   real catalogue (`evocation list` and the gallery manifest).
-- **Fault editing**: edits the scenario JSON's fault list in a form, then
-  `run`s again; the divergence mark as in side by side.
+- **Fault editing** (R7.8): an "Edit faults" panel shows the faults of the run
+  on show as a form: one row per fault (time, kind, one box per field, in
+  microseconds), Remove, and Add fault (at the cursor's time). The form's
+  data is `web/static/faults.js` (pure, tested in `web/faults.test.mjs`):
+  it knows every kind of core's `Fault` and writes the rows as JSON text with
+  digits copied as typed, so JavaScript never rounds a number. The wrapper's
+  `edit_faults(scenario, faults)` (section 16) checks every fault and
+  returns the new scenario: serde parses each `{at, fault}` (unknown fields
+  rejected), then nodes must exist, a cut link needs two different nodes,
+  a partition a non-empty group, a slow node factor and a clock rate at
+  least 1, and a network `delay_min <= delay_max` with ppm values at most
+  1,000,000. A fault after the deadline is allowed (variants generate some;
+  it never happens). Every fault of the generators and the gallery passes,
+  and writing them back unchanged gives the same trace hash (a native test).
+  The list is sorted by time (stable); everything else is kept, except the
+  `comment`, whose story no longer holds. A rejected edit shows Rust's
+  error ("fault 2: node 9 does not exist ...") and changes nothing: the run
+  on show, the last valid edited scenario and the form stay. A valid one
+  runs through `run` and lands on the first entry where its trace differs
+  from the run it was edited from (`firstDifference`: entries compared as
+  JSON; if one trace is the start of the other, the shorter one's length,
+  shown on its last entry). That entry gets a timeline marker, a dashed
+  outline in the event list and a line with "Jump to the difference". The
+  edited scenario downloads as `edited.json` (Rust's exact string), its CLI
+  line is `evocation replay --app A --variant V --file edited.json`, and
+  "Shrink edited scenario" shrinks it (`evocation shrink ... --file
+  edited.json`). Like a shrunk scenario it has no shareable link. Side by
+  side (R7.4) will reuse `firstDifference`.
 - **Swarm**: `hunt`, `run` and `shrink` take a swarm flag (a "Swarm mode"
   checkbox in the App panel; the CLI lines shown gain `--swarm`).
   `compare.mjs` compares swarm outputs too: every app and variant on swarm
