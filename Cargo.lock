@@ -538,6 +538,7 @@ dependencies = [
  "clap",
  "crossterm",
  "evocation-core",
+ "evocation-real",
  "lock-service",
  "raft-kv",
  "ratatui",
@@ -551,6 +552,16 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "rand_chacha",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "evocation-real"
+version = "0.1.0"
+dependencies = [
+ "evocation-core",
+ "lock-service",
  "serde",
  "serde_json",
 ]
