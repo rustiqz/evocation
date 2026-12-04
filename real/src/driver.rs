@@ -123,6 +123,9 @@ pub struct Options {
     pub port: Option<u16>,
     /// The `evocation` binary, which runs `real-node` and `real-client`.
     pub program: PathBuf,
+    /// Where the node events go, one JSON line each, or `None` for a file in
+    /// the run directory (deleted with it).
+    pub events: Option<PathBuf>,
 }
 
 /// The run record (R9.5).
@@ -139,8 +142,15 @@ pub struct Record {
     pub nemesis: String,
     /// Every fault applied, in order.
     pub faults: Vec<Fault>,
-    /// Every event the nodes reported, in the order the driver got them.
-    pub history: Vec<Entry>,
+    /// How many events the nodes reported, by type, and where they all are.
+    pub events: EventSummary,
+    /// The events that are not messages, timers, `State` or `Fsync` (see
+    /// [`BULK`]), the first [`MAX_NOTABLE`] of them.
+    pub notable: Vec<Entry>,
+    /// Notable events past that cap.
+    pub notable_omitted: u64,
+    /// The last [`TAIL`] events of every type, in the order they came.
+    pub tail: Vec<Entry>,
     /// The client process's operations, in invocation order (raft-kv;
     /// empty for lock-service). Times are on the client's clock.
     pub client_ops: Vec<ClientOp>,
@@ -160,11 +170,116 @@ pub struct Fault {
     pub detail: Option<String>,
 }
 
-#[derive(Serialize)]
+/// One node event as the driver got it.
+#[derive(Clone, Serialize)]
 pub struct Entry {
+    /// Its position among all the run's events: its line in the events file.
+    pub n: u64,
     pub at_us: u64,
     pub node: u32,
     pub event: Event,
+}
+
+#[derive(Serialize)]
+pub struct EventSummary {
+    pub total: u64,
+    pub by_type: BTreeMap<String, u64>,
+    /// The events file, if it outlives the run (`--out`).
+    pub file: Option<PathBuf>,
+}
+
+/// The event types that make up nearly all of a run (over 99 % of a raft-kv
+/// run: messages, timers, state and fsync reports). They go only to the
+/// events file and the tail; everything else is notable.
+pub const BULK: [&str; 9] = [
+    "Sent",
+    "Delivered",
+    "Dropped",
+    "Duplicated",
+    "TimerSet",
+    "TimerCancelled",
+    "TimerFired",
+    "State",
+    "Fsync",
+];
+/// At most this many notable events in the record.
+pub const MAX_NOTABLE: usize = 5_000;
+/// The last this many events of every type are in the record.
+pub const TAIL: usize = 100;
+
+/// Where node events go while a run goes on: each one straight to the
+/// events file, and only counts, notable events and a short tail in memory.
+/// A 60 s raft-kv run reports about 300,000 events: kept in memory they took
+/// over a gigabyte.
+struct EventLog {
+    out: std::io::BufWriter<std::fs::File>,
+    path: PathBuf,
+    total: u64,
+    by_type: BTreeMap<String, u64>,
+    notable: Vec<Entry>,
+    notable_omitted: u64,
+    tail: BTreeMap<String, std::collections::VecDeque<Entry>>,
+}
+
+impl EventLog {
+    fn create(path: &Path) -> Result<EventLog, String> {
+        let file = std::fs::File::create(path)
+            .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        Ok(EventLog {
+            out: std::io::BufWriter::new(file),
+            path: path.to_path_buf(),
+            total: 0,
+            by_type: BTreeMap::new(),
+            notable: Vec::new(),
+            notable_omitted: 0,
+            tail: BTreeMap::new(),
+        })
+    }
+
+    fn push(&mut self, at_us: u64, node: u32, event: Event) -> Result<(), String> {
+        let entry = Entry {
+            n: self.total,
+            at_us,
+            node,
+            event,
+        };
+        let line = serde_json::to_value(&entry).map_err(|e| e.to_string())?;
+        let kind = line["event"]["type"].as_str().unwrap_or("?").to_string();
+        serde_json::to_writer(&mut self.out, &line)
+            .map_err(|e| e.to_string())
+            .and_then(|()| self.out.write_all(b"\n").map_err(|e| e.to_string()))
+            .map_err(|e| format!("cannot write {}: {e}", self.path.display()))?;
+        self.total += 1;
+        *self.by_type.entry(kind.clone()).or_default() += 1;
+        if !BULK.contains(&kind.as_str()) {
+            if self.notable.len() < MAX_NOTABLE {
+                self.notable.push(entry.clone());
+            } else {
+                self.notable_omitted += 1;
+            }
+        }
+        let tail = self.tail.entry(kind).or_default();
+        if tail.len() == TAIL {
+            tail.pop_front();
+        }
+        tail.push_back(entry);
+        Ok(())
+    }
+
+    /// Flush the file and give what goes into the record.
+    fn finish(mut self, keep: bool) -> Result<(EventSummary, Vec<Entry>, u64, Vec<Entry>), String> {
+        self.out
+            .flush()
+            .map_err(|e| format!("cannot write {}: {e}", self.path.display()))?;
+        let mut tail: Vec<Entry> = self.tail.into_values().flatten().collect();
+        tail.sort_by_key(|e| e.n);
+        let summary = EventSummary {
+            total: self.total,
+            by_type: self.by_type,
+            file: keep.then_some(self.path),
+        };
+        Ok((summary, self.notable, self.notable_omitted, tail))
+    }
 }
 
 /// One client operation as the client process saw it.
@@ -235,11 +350,19 @@ pub fn run(options: &Options) -> Result<Record, String> {
 }
 
 fn run_in(options: &Options, ports: &Ports, dir: &Path) -> Result<Record, String> {
-    let mut cluster = Cluster::start(options, ports, dir)?;
+    let events_path = options
+        .events
+        .clone()
+        .unwrap_or_else(|| dir.join("events.jsonl"));
+    let mut cluster = Cluster::start(options, ports, dir, EventLog::create(&events_path)?)?;
     cluster.drive()?;
     cluster.stop();
     let faults = std::mem::take(&mut cluster.faults);
-    let history = std::mem::take(&mut cluster.history);
+    let (events, notable, notable_omitted, tail) = cluster
+        .events
+        .take()
+        .ok_or("no event log")?
+        .finish(options.events.is_some())?;
     let client_ops = std::mem::take(&mut cluster.client_ops);
     let verdict = apps::verdict(&options.app, dir, &client_ops)?;
     Ok(Record {
@@ -251,7 +374,10 @@ fn run_in(options: &Options, ports: &Ports, dir: &Path) -> Result<Record, String
         duration_ms: options.duration.as_millis() as u64,
         nemesis: options.nemesis.name(),
         faults,
-        history,
+        events,
+        notable,
+        notable_omitted,
+        tail,
         client_ops,
         verdict,
     })
@@ -422,14 +548,20 @@ struct Cluster<'a> {
     started: Instant,
     rng: SplitMix,
     faults: Vec<Fault>,
-    history: Vec<Entry>,
+    /// `None` once the run is over and the log finished.
+    events: Option<EventLog>,
     client_ops: Vec<ClientOp>,
     /// Where each op is in `client_ops`.
     op_index: BTreeMap<u64, usize>,
 }
 
 impl<'a> Cluster<'a> {
-    fn start(options: &'a Options, ports: &Ports, dir: &Path) -> Result<Cluster<'a>, String> {
+    fn start(
+        options: &'a Options,
+        ports: &Ports,
+        dir: &Path,
+        events: EventLog,
+    ) -> Result<Cluster<'a>, String> {
         let nodes = ports.nodes();
         let (lines, inbox) = mpsc::channel();
         let setpriv = have_setpriv();
@@ -464,7 +596,7 @@ impl<'a> Cluster<'a> {
             started: Instant::now(),
             rng: SplitMix::new(options.seed, 0),
             faults: Vec::new(),
-            history: Vec::new(),
+            events: Some(events),
             client_ops: Vec::new(),
             op_index: BTreeMap::new(),
         };
@@ -667,32 +799,24 @@ impl<'a> Cluster<'a> {
             if signals::caught().is_some() {
                 return Err("stopped by a signal".into());
             }
-            match self.inbox.recv_timeout(Duration::from_millis(5)) {
-                Ok(Line::Node(node, line)) => {
-                    let report: ReportLine = serde_json::from_str(&line)
-                        .map_err(|e| format!("node {node} sent a bad report ({e}): {line}"))?;
-                    let holder_due = last_holder.is_none_or(|t| t.elapsed() >= HOLDER_GAP);
-                    if self.options.nemesis.holder
-                        && holder_due
-                        && !self
-                            .status
-                            .iter()
-                            .any(|s| matches!(s, Status::Paused { .. }))
-                        && matches!(self.status[node as usize], Status::Up)
-                        && apps::starts_work(&self.options.app, NodeId(node), &report.event)
-                    {
-                        self.pause(node, HOLDER_PAUSE)?;
-                        last_holder = Some(Instant::now());
-                    }
-                    self.history.push(Entry {
-                        at_us: self.at_us(),
-                        node,
-                        event: report.event,
-                    });
-                }
-                Ok(Line::Client(line)) => self.client_line(&line)?,
-                Err(RecvTimeoutError::Timeout) => {}
+            // Wait for a line, then take every line already waiting (up to
+            // a bound), so the nemesis's checks below do not slow the
+            // reading down and leave lines piling up in the channel.
+            let mut next = match self.inbox.recv_timeout(Duration::from_millis(5)) {
+                Ok(line) => Some(line),
+                Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return Err("lost every node".into()),
+            };
+            let mut taken = 0;
+            while let Some(line) = next.take() {
+                match line {
+                    Line::Node(node, line) => self.node_line(node, &line, &mut last_holder)?,
+                    Line::Client(line) => self.client_line(&line)?,
+                }
+                taken += 1;
+                if taken < 1000 {
+                    next = self.inbox.try_recv().ok();
+                }
             }
             self.end_faults()?;
             if Instant::now() >= next_random {
@@ -713,6 +837,59 @@ impl<'a> Cluster<'a> {
             if let Line::Client(line) = line {
                 self.client_line(&line)?;
             }
+        }
+        self.end_all_faults()
+    }
+
+    /// Take one node report: the `holder` nemesis may pause the node, and
+    /// the event goes to the log.
+    fn node_line(
+        &mut self,
+        node: u32,
+        line: &str,
+        last_holder: &mut Option<Instant>,
+    ) -> Result<(), String> {
+        let report: ReportLine = serde_json::from_str(line)
+            .map_err(|e| format!("node {node} sent a bad report ({e}): {line}"))?;
+        let holder_due = last_holder.is_none_or(|t| t.elapsed() >= HOLDER_GAP);
+        if self.options.nemesis.holder
+            && holder_due
+            && !self
+                .status
+                .iter()
+                .any(|s| matches!(s, Status::Paused { .. }))
+            && matches!(self.status[node as usize], Status::Up)
+            && apps::starts_work(&self.options.app, NodeId(node), &report.event)
+        {
+            self.pause(node, HOLDER_PAUSE)?;
+            *last_holder = Some(Instant::now());
+        }
+        let at_us = self.at_us();
+        self.events
+            .as_mut()
+            .ok_or("no event log")?
+            .push(at_us, node, report.event)
+    }
+
+    /// The run is over: end every fault still on, and log it, so the record
+    /// shows each one's end. Paused nodes resume, a partition heals, netem
+    /// goes. A node that is down stays down: the processes are killed next.
+    fn end_all_faults(&mut self) -> Result<(), String> {
+        let end = Some("end of run".to_string());
+        for id in 0..self.status.len() as u32 {
+            if matches!(self.status[id as usize], Status::Paused { .. }) {
+                self.signal(id, "CONT")?;
+                self.status[id as usize] = Status::Up;
+                self.fault("resume", vec![id], end.clone());
+            }
+        }
+        if let Some(cut) = self.partition.take() {
+            self.net.as_mut().ok_or("no network setup")?.heal()?;
+            self.fault("heal", cut.nodes, end.clone());
+        }
+        if let Some(slow) = self.slow.take() {
+            self.net.as_mut().ok_or("no network setup")?.unslow()?;
+            self.fault("netem-end", slow.nodes, end);
         }
         Ok(())
     }

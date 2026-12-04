@@ -1183,7 +1183,7 @@ and tc netem come in `feat/m9-real-raft`):
   it does not, and 2 on bad input. Without `--port` the system picks free
   ports.
 - The run ends by killing every process; a pause still on at the end has
-  no `resume` entry. A node process that exits on its own is an error.
+  no `resume` entry (until `feat/m9-real-memory`, below). A node process that exits on its own is an error.
   A node also exits when its stdin closes, so it never outlives the driver.
   The driver kills its processes on any error too.
 - R9.6 test (`cli/tests/real.rs`, Linux only; it needs the `evocation`
@@ -1263,6 +1263,35 @@ and tc netem come in `feat/m9-real-raft`):
   when visudo exists.
 - Publishing real-run records and showing them in the playground are a
   follow-up (`feat/m9-real-publish`).
+
+**Refined for `feat/m9-real-memory`** (a 60 s raft-kv run with every fault
+reported 304k events; the driver peaked at 1.6 GB and wrote a 212 MB
+record; message and timer events were 90 % of them):
+- Node events are not kept in memory. Each one is written as it arrives,
+  one JSON line `{n, at_us, node, event}` (`n` counts from 0), to an
+  events file: next to the record with `--out` (`record.json` gets
+  `record.events.jsonl`, written there directly, so a tmpfs `/tmp` holds
+  no copy), else `events.jsonl` in the run directory, deleted with it.
+  The driver also takes every line already waiting before its nemesis
+  checks, so lines do not pile up in the channel.
+- In memory, and in the record, stay only what the verdict and the reader
+  need: the client history (raft-kv), the faults, counts of events by
+  type, the "notable" events (every type except `Sent`, `Delivered`,
+  `Dropped`, `Duplicated`, the four timer events, `State` and `Fsync`: so
+  `Start`, `Restart`, `Note` and the like), at most 5,000 of them (the
+  first; `notable_omitted` counts the rest), and a tail of the last 100
+  events of every type. lock-service's verdict already reads the
+  resource's disk file.
+- Record: app, variant, seed, nodes, ports, duration_ms, nemesis, faults,
+  `events {total, by_type, file}`, `notable`, `notable_omitted`, `tail`,
+  `client_ops` and verdict. `history` is gone.
+- At the end of the run, every fault still on is ended and logged, with
+  detail "end of run": a partition is healed (`heal`), netem removed
+  (`netem-end`), a paused node resumed (`resume`), after the client has
+  stopped and before the processes are killed. A node still down stays
+  down; its `crash` has no `restart`.
+- Target, measured on that run: driver peak RSS under 64 MB, record under
+  5 MB.
 
 ## 24. Library use and testing (M10)
 - `cli` becomes a library plus a thin binary: `pub fn main_with(apps:

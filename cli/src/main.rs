@@ -150,7 +150,10 @@ enum Command {
         /// free ports chosen by the system.
         #[arg(long)]
         port: Option<u16>,
-        /// Write the run record here, as JSON: faults, history and verdict.
+        /// Write the run record here, as JSON: faults, event counts, notable
+        /// events, the client's history and the verdict. Every node event
+        /// goes to a JSON-lines file next to it (record.json:
+        /// record.events.jsonl).
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -398,6 +401,10 @@ fn execute(command: Command, out: &mut Out) -> Result<Exit, String> {
                 port,
                 program: std::env::current_exe()
                     .map_err(|e| format!("cannot find the evocation binary: {e}"))?,
+                // Next to the record: record.json gets record.events.jsonl.
+                events: out_path
+                    .as_deref()
+                    .map(|p| p.with_extension("events.jsonl")),
             };
             real_command(out, &options, out_path.as_deref())
         }
@@ -490,7 +497,7 @@ fn real_command(
         count("crash"),
         count("partition"),
         count("netem"),
-        record.history.len(),
+        record.events.total,
         record.client_ops.len()
     );
     let verdict = &record.verdict;
@@ -505,6 +512,9 @@ fn real_command(
         let body = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
         std::fs::write(path, body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         say!(out, "record: {}", path.display());
+        if let Some(events) = &record.events.file {
+            say!(out, "events: {}", events.display());
+        }
     }
     Ok(if verdict.ok {
         Exit::Clean
