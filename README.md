@@ -110,6 +110,17 @@ Each tool takes `app`, an optional `variant` and one source: `seed` (with option
 
 Kiro picks the server up from `.kiro/settings/mcp.json`, which runs `cargo run --release -q -p evocation-cli -- mcp` from the repository root. Paths in `file` are relative to that root. The tests in `cli/tests/mcp.rs` start the binary, speak to it over its stdin and stdout, and compare its answers with the CLI's output.
 
+## Hunt farm
+
+A small droplet hunts around the clock. A systemd timer starts a tick every 10 minutes. Each tick runs `hunt --all` in swarm mode over the next chunk of seeds for each app and variant, and publishes the totals and recent finds as `farm.json` to [rustiqz/evocation-data](https://github.com/rustiqz/evocation-data). The playground's Hunt farm panel reads that file, and a click on a find replays it in the browser. If the file cannot be fetched, the panel shows a snapshot bundled with the site. The service runs as its own unprivileged user at the lowest CPU priority. Setup, hardening and operation are in [`ops/README.md`](ops/README.md).
+
+Over about 49,000 swarm seeds per variant (the bundled snapshot), the farm found 6 of the 7 bug variants at random:
+- `buggy`, `stale-reads`, `amnesia`, `lying-fsync` and `rollback` fail hundreds to thousands of times each;
+- `lease-reads` failed once, on seed 13017 (`evocation run --app raft-kv --variant lease-reads --seed 13017 --swarm`);
+- `figure-8` never failed: it needs the hand-built scenario.
+
+The correct variants, `fenced` and `correct`, never failed. A seed means the same run only on the same build, so the counts start again whenever CI publishes a new binary.
+
 ## Real cluster
 
 The same app code also runs on a real cluster. Each node is its own OS process on 127.0.0.1, with the monotonic clock and a disk file that is fsynced and renamed into place. Every link between two nodes has its own TCP port, so a firewall rule can cut exactly one link. Linux only.
@@ -138,6 +149,11 @@ A raft-kv run (correct, `--nemesis all --seed 3`, 20 s), checked against its rec
 - The heal came at 3.257 s. n1's vote requests from the cut reached n3 and n4 at 3.442 s and n2 at 3.446 s, about 185 ms late (most likely TCP's retransmission timer, which backs off during a cut). n2 stepped down to term 12.
 - n1 could not win, because its log stopped at entry 103 and theirs at 216. n4 won term 13 at 3.669 s. Until then the clients got `NotLeader` (operations 234 to 249); from 3.726 s n4 answered.
 - The verdict: 1,040 operations (1,023 answered, 129 of them `NotLeader`, and 17 pending), linearizable. The run also had 6 pauses, 2 crashes, 2 more partitions and 3 netem faults.
+
+On the droplet:
+- lock-service `buggy` produced a real stale write. The holder nemesis paused n3 from 0.217 to 1.220 s. The resource accepted token 4 at 0.964 s, then n3's token 1 at 1.226 s. `fenced` held under the same nemesis.
+- raft-kv `correct` and `figure-8` stayed linearizable for 60 s under pauses, crashes, partitions and netem.
+- Before #32, the driver kept every node event in memory, and the droplet (458 MB) killed a 60 s raft-kv run with every fault for lack of memory. Since #32, events go to the events file as they arrive and the record stays compact. Re-run on the droplet with the same seed: the driver peaked at 21 MB, the record was 961 KB plus a 56 MB events file, and the nemesis replayed the same fault schedule as the two earlier runs, since it comes from the seed.
 
 `cli/tests/real.rs` checks lock-service and raft-kv under real faults, and the cleanup after SIGKILL and SIGINT during a pause. Publishing real-run records and showing them in the playground come later.
 
@@ -266,6 +282,14 @@ Same scenario plus same build gives a byte-identical trace. To keep that promise
 - **Thin clients.** Clients do not retry or follow the leader hint, so most Raft operations are answered "not leader"; safety is checked on every operation that completes.
 - **Smallest failures.** The shrinker removes faults until none can go, which is not always the smallest scenario that fails.
 - **One build.** A seed means the same run only on the same build. A change to timing or message handling can move it, so pinned seeds and hand-built schedules are checked by tests.
+
+## Related work
+
+Evocation's nodes are sans-I/O state machines: one seed fixes the whole run, failures shrink to a few faults, it all runs in a browser, and the same node code also runs on a real cluster.
+- [Jepsen](https://jepsen.io/) tests real clusters as black boxes, with real faults and a history checker. Its runs cannot be replayed exactly or shrunk; Evocation's real cluster borrows its nemesis and checker idea.
+- [FoundationDB's simulation](https://apple.github.io/foundationdb/testing.html) and [TigerBeetle's VOPR](https://github.com/tigerbeetle/tigerbeetle) are deterministic simulation built into one database. Evocation is a small, general harness for teaching and trying out algorithms.
+- [madsim](https://github.com/madsim-rs/madsim) and [turmoil](https://github.com/tokio-rs/turmoil) simulate Rust async code by replacing the runtime, network and file system. Evocation instead asks nodes to be handlers with no I/O, which keeps the simulator small and lets it build for the browser.
+- [Antithesis](https://antithesis.com/) is a commercial service that makes whole unmodified systems deterministic at the hypervisor level. Evocation needs nodes written against its API, but it is free, local and runs in a browser tab.
 
 ## License
 
