@@ -258,7 +258,7 @@ Requirement R6.5, design sections 15 and 20.
 - [x] README section "Terminal viewer"
 
 ## M7: Playground v2 (Dec 1-2)
-Requirements R7.x, design section 21. Four branches.
+Requirements R7.x, design section 21. Six branches.
 - [x] `feat/m7-cluster-view`: cluster view, playback, timeline markers (R7.1, R7.2)
 - [x] `feat/m7-linked`: linked panes, guided tour, shareable links (R7.3, R7.5, R7.6)
 - [x] `feat/m7-fault-editing`: fault editing in the playground (R7.8); swarm (R7.9)
