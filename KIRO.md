@@ -32,7 +32,7 @@ The spec lives in three files:
 | #16 | Release docs: README, KIRO.md, `demo.sh`, GitHub About |
 | #17 | Kiro hooks: core tests, determinism guard, spec consistency, story checker, pre-PR check |
 | #18 | Terminal viewer (`evocation tui`) |
-| #19 | Spec: roadmap (M7 to M9 for the deadline, M10 to M20 after it) |
+| #19 | Spec: roadmap (drafted by Claude, applied by Kiro) |
 | #20 | M7: cluster view and playback |
 | #21 | M21: MCP server |
 | #22 | M8: hunt farm (`hunt --all --json`, droplet scripts, systemd timer, publishing) |
@@ -163,4 +163,5 @@ Five hooks live in [`.kiro/hooks/`](.kiro/hooks/). Four are agent hooks on `Post
 
 - **The first core commits were not written by Kiro.** These were M0 and M1 on Nov 28 (the workspace and simulator core, commit `f4d1e32`). They were written with Claude Code, before the rule that all implementation goes through Kiro. Claude also edited the `.kiro/` spec and steering that day.
 - **Every PR since was implemented by Kiro from the specs:** #1 to #32, and this docs branch.
+- **Two pieces of spec text came from Claude.** The roadmap in #19 (requirements R7 to R20, design sections 21 to 32) was applied from a draft Claude wrote on Dec 1. The "Follow-ups found during the build" list in tasks.md, committed in #29, was Claude's patch. Kiro applied both, and corrected two mistakes in the #19 draft: the buggify probability became an integer in parts per million, as the determinism rules require (design section 27, R13.1), and guided-tour stops became the comment steps that start with a time, the format the gallery test enforces (design section 21).
 - **Claude reviewed each PR and wrote the prompts.** It read the diff, ran `./check.sh`, wrote throwaway hostile tests and sabotage experiments on scratch copies, and checked the stories against the traces. It then handed back one prompt per round.

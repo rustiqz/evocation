@@ -153,7 +153,7 @@ A raft-kv run (correct, `--nemesis all --seed 3`, 20 s), checked against its rec
 On the droplet:
 - lock-service `buggy` produced a real stale write. The holder nemesis paused n3 from 0.217 to 1.220 s. The resource accepted token 4 at 0.964 s, then n3's token 1 at 1.226 s. `fenced` held under the same nemesis.
 - raft-kv `correct` and `figure-8` stayed linearizable for 60 s under pauses, crashes, partitions and netem.
-- Before #32, the driver kept every node event in memory, and the droplet (458 MB) killed a 60 s raft-kv run with every fault for lack of memory. Since #32, events go to the events file as they arrive and the record stays compact.
+- Before #32, the driver kept every node event in memory, and the droplet (458 MB) killed a 60 s raft-kv run with every fault for lack of memory. Since #32, events go to the events file as they arrive and the record stays compact. Re-run on the droplet with the same seed: the driver peaked at 21 MB, the record was 961 KB plus a 56 MB events file, and the nemesis replayed the same fault schedule as the two earlier runs, since it comes from the seed.
 
 `cli/tests/real.rs` checks lock-service and raft-kv under real faults, and the cleanup after SIGKILL and SIGINT during a pause. Publishing real-run records and showing them in the playground come later.
 
