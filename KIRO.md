@@ -6,13 +6,13 @@ Evocation was built spec-first. Kiro implemented the milestones from the spec in
 
 The spec lives in three files:
 
-- [`requirements.md`](.kiro/specs/evocation/requirements.md): numbered requirements (R1 simulator, R2 invariants and replay, R3 lock service, R4 Raft KV and linearizability, R5 shrinking, R6 CLI, web, hunt farm and docs).
-- [`design.md`](.kiro/specs/evocation/design.md): 19 numbered sections, from the event queue and random streams to each app, each fault and the web playground. Each section records the decisions, the limits and the measured results.
+- [`requirements.md`](.kiro/specs/evocation/requirements.md): numbered requirements. R1 simulator, R2 invariants and replay, R3 lock service, R4 Raft KV and linearizability, R5 shrinking, R6 CLI, web and docs, R7 playground v2, R8 hunt farm, R9 real runtime, R21 MCP server; R10 to R20 are the roadmap after the hackathon.
+- [`design.md`](.kiro/specs/evocation/design.md): 28 numbered sections (1 to 27, and 33 for the MCP server), from the event queue and random streams to each app, each fault, the web playground, the hunt farm and the real runtime. Each section records the decisions, the limits and the measured results.
 - [`tasks.md`](.kiro/specs/evocation/tasks.md): one section per milestone or feature, each naming its branch, requirements and design sections, with checkboxes ticked only when done.
 
-**One PR per milestone.** Each prompt named a milestone, its requirements and its design sections. Kiro created the branch from an up-to-date `main`, read those sections, implemented and tested, ran `./check.sh`, committed in small steps and opened the PR with `gh`. It merged only after the review passed, with a merge commit. Fifteen PRs were merged this way:
+**One PR per milestone.** Each prompt named a milestone, its requirements and its design sections. Kiro created the branch from an up-to-date `main`, read those sections, implemented and tested, ran `./check.sh`, committed in small steps and opened the PR with `gh`. It merged only after the review passed, with a merge commit. Thirty-two PRs were merged this way:
 
-| PR | Milestone |
+| PR | Milestone or change |
 |---|---|
 | #1 | M2: invariants and replay |
 | #2 | M3: lock service |
@@ -29,6 +29,23 @@ The spec lives in three files:
 | #13 | Web Scenarios gallery |
 | #14 | SlowNode fault |
 | #15 | Lease reads; `lease-reads` variant |
+| #16 | Release docs: README, KIRO.md, `demo.sh`, GitHub About |
+| #17 | Kiro hooks: core tests, determinism guard, spec consistency, story checker, pre-PR check |
+| #18 | Terminal viewer (`evocation tui`) |
+| #19 | Spec: roadmap (M7 to M9 for the deadline, M10 to M20 after it) |
+| #20 | M7: cluster view and playback |
+| #21 | M21: MCP server |
+| #22 | M8: hunt farm (`hunt --all --json`, droplet scripts, systemd timer, publishing) |
+| #23 | M8: hardened systemd service for the farm |
+| #24 | M8: swarm mode in the playground and the farm panel |
+| #25 | M7: linked panes, guided tour and shareable links |
+| #26 | M7: fault editing in the playground |
+| #27 | KIRO.md: the MCP debugging session below |
+| #28 | M9: lock-service on a real cluster (processes, TCP, fsynced disk files, pause and crash) |
+| #29 | M9: raft-kv on a real cluster with a client process; partitions and netem through `sudo -n` |
+| #30 | M7: side by side (one scenario on two variants, first difference marked) |
+| #31 | M7: polish of the web playground and the terminal viewer |
+| #32 | M9: real-cluster memory fix (events streamed to a file, compact record) |
 
 **When the spec or the prompt was wrong, Kiro said so before coding.** The workflow steering requires it to stop and ask, and to update the spec in the same branch once the change is agreed. Examples:
 
@@ -41,7 +58,7 @@ The spec lives in three files:
 ## Steering
 
 - [`determinism.md`](.kiro/steering/determinism.md), always included. It holds the project's core promise (same scenario plus same build gives a byte-identical trace) and the rules that keep it: no wall clock, no ambient randomness, no threads or real I/O in a simulation, no `HashMap`, no global state, no floating point in decisions, and a build for `wasm32-unknown-unknown`. `clippy.toml` enforces part of it.
-  - Every PR that added something checked it the same way: it compared CLI outcomes and trace hashes of every existing variant with `main` (seeds 0..200 plus 453, later also with `--swarm`; up to 3,216 runs). They had to be byte-identical.
+  - Every PR that added something checked it the same way: it compared CLI outcomes and trace hashes of every existing variant with `main` (seeds 0..200 plus 453, later also with `--swarm`; up to 3,636 runs). They had to be byte-identical.
 - [`workflow.md`](.kiro/steering/workflow.md): one milestone at a time, branch and PR rules, merge commits, no attribution lines, never committing tool-specific files, and "done means" (`./check.sh` passes, new behaviour has tests, new dependencies only as the design names them).
 - **A rule added after a mistake.** In PR #12, the description told the story of seed 195 from the trace of its *shrunk* run, under the full seed's name. The two runs fail differently: the shrunk run's two leaders are n0 and n4, the full run's are n1 and n4. The reviewer caught it by reading the full trace. Kiro corrected the story event by event, and `workflow.md` gained a section "Stories":
   > Every step-by-step story (PR descriptions, scenario comments, README, write-up) is checked against the trace of exactly the run it describes, event by event, with times, before it is written. Never tell a shrunk run's story under the original seed's name.
@@ -145,5 +162,5 @@ Five hooks live in [`.kiro/hooks/`](.kiro/hooks/). Four are agent hooks on `Post
 ## How this was built
 
 - **The first core commits were not written by Kiro.** These were M0 and M1 on Nov 28 (the workspace and simulator core, commit `f4d1e32`). They were written with Claude Code, before the rule that all implementation goes through Kiro. Claude also edited the `.kiro/` spec and steering that day.
-- **Every PR since was implemented by Kiro from the specs:** #1 to #15, and this release branch.
+- **Every PR since was implemented by Kiro from the specs:** #1 to #32, and this docs branch.
 - **Claude reviewed each PR and wrote the prompts.** It read the diff, ran `./check.sh`, wrote throwaway hostile tests and sabotage experiments on scratch copies, and checked the stories against the traces. It then handed back one prompt per round.
