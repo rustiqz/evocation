@@ -11,6 +11,7 @@ import { alignedIndex, compareRuns } from "./compare.js";
 import { KINDS, changeKind, faultsJson, firstDifference, newRow, toRow } from "./faults.js";
 import { formatLink, parseLink } from "./link.js";
 import { buildModel, clusterAt, indexAt, involved } from "./model.js";
+import { initialTheme as resolveInitialTheme, nextTheme } from "./theme.js";
 import { entryForStop, storySteps } from "./tour.js";
 
 const $ = (id) => document.getElementById(id);
@@ -92,6 +93,35 @@ function el(tag, className, ...children) {
 
 function setText(id, text) {
   $(id).textContent = text;
+}
+
+// The explicit theme follows the OS on first visit, then remembers the
+// visitor's choice. Keeping it on <html> lets every view, including SVG,
+// switch from the same set of colour tokens.
+const THEME_KEY = "evocation-theme";
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  const toggle = $("theme-toggle");
+  if (!toggle) return;
+  const light = theme === "light";
+  toggle.querySelector(".theme-icon").textContent = light ? "☀" : "☾";
+  toggle.setAttribute("aria-label", `Switch to ${light ? "dark" : "light"} theme`);
+  toggle.title = `Switch to ${light ? "dark" : "light"} theme`;
+}
+
+function initialTheme() {
+  let saved = null;
+  try {
+    saved = localStorage.getItem(THEME_KEY);
+  } catch { /* Storage may be disabled; the theme still works for this page. */ }
+  return resolveInitialTheme(saved, matchMedia("(prefers-color-scheme: light)").matches);
+}
+
+function toggleTheme() {
+  const theme = nextTheme(document.documentElement.dataset.theme);
+  applyTheme(theme);
+  try { localStorage.setItem(THEME_KEY, theme); } catch { /* See initialTheme. */ }
 }
 
 function showError(error) {
@@ -1244,6 +1274,7 @@ async function replayFind({ app, variant, seed }) {
 // ----- wiring -----
 
 function wire() {
+  $("theme-toggle").addEventListener("click", toggleTheme);
   $("app").addEventListener("change", () => {
     chooseApp();
     writeLink();
@@ -1324,6 +1355,7 @@ function wire() {
 }
 
 async function main() {
+  applyTheme(initialTheme());
   startWorker();
   wire();
   // Fetched alongside the wasm, never waited for: the rest of the page does

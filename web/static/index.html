@@ -10,17 +10,31 @@
   <script type="module" src="./app.js"></script>
 </head>
 <body>
-  <header>
-    <h1><svg class="title-mark" viewBox="0 0 20 20" aria-hidden="true">
-      <path d="M15.8 14.2A7 7 0 1 1 9.4 3a5.7 5.7 0 0 0 6.4 11.2Z"/>
-    </svg><span>Evocation playground</span></h1>
-    <p class="tagline">Summon a failure from a seed. Replay it exactly.</p>
-    <p>
-      Deterministic simulation testing in your browser. A whole cluster runs in
-      one thread on virtual time, driven by one seed. Hunt for a seed that breaks
-      an invariant, shrink it to the few faults that matter, and step through
-      what happened. Same seed, same build: the same trace hash as the CLI.
-    </p>
+  <header class="hero">
+    <div class="hero-topline">
+      <span class="eyebrow">Deterministic simulation lab</span>
+      <button id="theme-toggle" class="icon-button" type="button" aria-label="Switch color theme" title="Switch color theme">
+        <span class="theme-icon" aria-hidden="true">☾</span>
+      </button>
+    </div>
+    <div class="hero-copy">
+      <h1><svg class="title-mark" viewBox="0 0 20 20" aria-hidden="true">
+        <path d="M15.8 14.2A7 7 0 1 1 9.4 3a5.7 5.7 0 0 0 6.4 11.2Z"/>
+      </svg><span>Evocation <strong>playground</strong></span></h1>
+      <p class="tagline">Summon a failure from a seed. Replay it exactly.</p>
+      <p class="hero-description">
+        Run a whole cluster on virtual time in your browser. Hunt for a seed that
+        breaks an invariant, shrink it to the faults that matter, then step through
+        every event. Same seed, same build, same trace.
+      </p>
+    </div>
+    <nav class="jump-nav" aria-label="Playground sections">
+      <a href="#setup"><span aria-hidden="true">◈</span> Configure</a>
+      <a href="#scenario-panel"><span aria-hidden="true">✦</span> Scenarios</a>
+      <a href="#hunt-panel"><span aria-hidden="true">⌁</span> Hunt</a>
+      <a href="#seed-panel"><span aria-hidden="true">▶</span> Run seed</a>
+    </nav>
+    <div class="hero-orb" aria-hidden="true"><span></span></div>
   </header>
 
   <main>
