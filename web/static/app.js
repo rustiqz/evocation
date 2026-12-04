@@ -39,6 +39,7 @@ function applyTheme() {
   document.documentElement.dataset.theme = theme;
   document.documentElement.dataset.candlelight = String(workbench.candlelight);
   const next = theme === "dark" ? "light" : "dark";
+  $("theme-toggle").textContent = theme === "dark" ? "☀" : "☾";
   $("theme-toggle").title = `Use ${next} theme`;
   $("theme-toggle").setAttribute("aria-label", `Use ${next} theme`);
 }
