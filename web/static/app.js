@@ -12,8 +12,64 @@ import { KINDS, changeKind, faultsJson, firstDifference, newRow, toRow } from ".
 import { formatLink, parseLink } from "./link.js";
 import { buildModel, clusterAt, indexAt, involved } from "./model.js";
 import { entryForStop, storySteps } from "./tour.js";
+import {
+  DEFAULT_WORKBENCH,
+  enterSecret,
+  keepNodeInRange,
+  matchesFilter,
+  resolveTheme,
+  selectNode,
+  selectTab,
+  toggleTheme,
+} from "./workbench.js";
 
 const $ = (id) => document.getElementById(id);
+
+// The shell state is deliberately separate from simulation state. Its reducer
+// lives in workbench.js, where Node tests cover tabs, themes and the hidden
+// candlelight shortcut without needing a browser.
+let workbench = {
+  ...DEFAULT_WORKBENCH,
+  candlelight: sessionStorage.getItem("evocation-candlelight") === "true",
+};
+let theme = resolveTheme(localStorage.getItem("evocation-theme"));
+
+function applyTheme() {
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.candlelight = String(workbench.candlelight);
+  const next = theme === "dark" ? "light" : "dark";
+  $("theme-toggle").title = `Use ${next} theme`;
+  $("theme-toggle").setAttribute("aria-label", `Use ${next} theme`);
+}
+
+function showLeftTab(tab) {
+  workbench = selectTab(workbench, "left", tab);
+  for (const button of document.querySelectorAll("[data-left-tab]")) {
+    button.classList.toggle("active", button.dataset.leftTab === workbench.leftTab);
+  }
+  for (const pane of document.querySelectorAll("[data-left-pane]")) {
+    pane.hidden = pane.dataset.leftPane !== workbench.leftTab;
+  }
+}
+
+function showRightTab(tab) {
+  workbench = selectTab(workbench, "right", tab);
+  for (const button of document.querySelectorAll("[data-right-tab]")) {
+    button.classList.toggle("active", button.dataset.rightTab === workbench.rightTab);
+  }
+  for (const pane of document.querySelectorAll("[data-right-pane]")) {
+    pane.hidden = pane.dataset.rightPane !== workbench.rightTab;
+  }
+}
+
+function filterEvents() {
+  const query = $("event-filter").value;
+  for (const row of $("timeline").children) {
+    row.classList.toggle("filter-hidden", !matchesFilter(row.textContent, query));
+  }
+}
+
+applyTheme();
 
 // ----- talking to the worker -----
 
@@ -314,7 +370,10 @@ function clearResults() {
   shownLink = null;
   clearEditor();
   $("shrink-panel").hidden = true;
+  $("side").hidden = true;
   $("run-panel").hidden = true;
+  $("center-empty").hidden = false;
+  $("side-open").disabled = true;
   setText("hunt-status", "Checks seeds in order and stops at the lowest failing one.");
   setText("seed-status", "");
   showError(null);
@@ -324,12 +383,13 @@ function clearResults() {
 // ----- busy state: one job at a time -----
 
 const ACTIONS = ["hunt", "run", "shrink", "replay-shrunk", "app", "variant", "scenario", "swarm",
-  "edit-run", "edit-reset", "edit-add", "side-variant"];
+  "edit-run", "edit-reset", "edit-add", "side-variant", "side-open"];
 
 function setBusy(busy) {
   for (const id of ACTIONS) $(id).disabled = busy;
   $("edit-shrink").disabled = busy || !edited; // nothing to shrink before an edit runs
   $("side-run").disabled = busy || $("side-variant").options.length === 0; // no other variant
+  $("side-open").disabled = busy || !run;
   for (const button of $("farm-finds").querySelectorAll("button")) button.disabled = busy;
   $("stop").disabled = !busy;
 }
@@ -456,7 +516,17 @@ async function runSource({ app, variant }, source, label, cli,
   $("scrubber").max = String(endTime());
   renderMarkers();
   renderLegend();
+  $("center-empty").hidden = true;
   $("run-panel").hidden = false;
+  $("side-open").disabled = false;
+  $("seed-summon").dataset.source = label;
+  const bat = $("violation-bat");
+  bat.classList.remove("fly");
+  if (violation && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    // Restart the one-shot animation for this run only.
+    void bat.offsetWidth;
+    bat.classList.add("fly");
+  }
   // Land on the first difference after an edit, else on the failure: that
   // is what there is to see.
   select(run.diverge ?? (violation ? result.outcome.event_index : 0));
@@ -567,6 +637,7 @@ function fillEditor() {
     "Times and durations are in microseconds of virtual time.");
   renderEditor();
   $("edit-panel").hidden = false;
+  showLeftTab(workbench.leftTab);
 }
 
 // One form row per fault: time, kind, one box per field, Remove. The boxes
@@ -718,6 +789,7 @@ function renderTimeline() {
   // Centre the selected row by scrolling the list only, never the page.
   // (The list is `position: relative`, so offsetTop is measured from it.)
   list.scrollTop = current.offsetTop - (list.clientHeight - current.offsetHeight) / 2;
+  filterEvents();
 
   renderNodes();
   renderMessages();
@@ -742,7 +814,21 @@ function renderNodes() {
     }
   }
   const named = run.focus.nodes;
-  $("nodes").replaceChildren(...nodes.map((node, id) => nodeCard(id, node, named.includes(id))));
+  workbench = keepNodeInRange(workbench, nodes.length);
+  $("node-tabs").replaceChildren(...nodes.map((node, id) => {
+    const button = el("button", `node-tab${id === workbench.node ? " active" : ""}`, `n${id}`);
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(id === workbench.node));
+    if (node.down) button.title = `n${id}, crashed`;
+    else if (node.paused) button.title = `n${id}, paused`;
+    button.addEventListener("click", () => {
+      workbench = selectNode(workbench, id, nodes.length);
+      renderNodes();
+    });
+    return button;
+  }));
+  const id = workbench.node;
+  $("nodes").replaceChildren(nodeCard(id, nodes[id], named.includes(id)));
 }
 
 // A node's card. `marked`: the selected entry involves it.
@@ -822,6 +908,7 @@ function tick(now) {
 function renderCursor() {
   $("scrubber").value = String(Math.floor(run.time));
   setText("clock", `${seconds(Math.floor(run.time))} of ${seconds(endTime())}`);
+  setText("cluster-clock", seconds(Math.floor(run.time)));
   renderCluster();
 }
 
@@ -1244,6 +1331,35 @@ async function replayFind({ app, variant, seed }) {
 // ----- wiring -----
 
 function wire() {
+  for (const button of document.querySelectorAll("[data-left-tab]")) {
+    button.addEventListener("click", () => showLeftTab(button.dataset.leftTab));
+  }
+  for (const button of document.querySelectorAll("[data-right-tab]")) {
+    button.addEventListener("click", () => showRightTab(button.dataset.rightTab));
+  }
+  for (const button of document.querySelectorAll("[data-close-drawer]")) {
+    button.addEventListener("click", () => { $(button.dataset.closeDrawer).hidden = true; });
+  }
+  $("side-open").addEventListener("click", () => {
+    if (!run) return;
+    $("side").hidden = false;
+    $("side").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  });
+  $("theme-toggle").addEventListener("click", () => {
+    theme = toggleTheme(theme);
+    localStorage.setItem("evocation-theme", theme);
+    applyTheme();
+  });
+  $("event-filter").addEventListener("input", filterEvents);
+  document.addEventListener("keydown", (e) => {
+    workbench = enterSecret(workbench, e.key);
+    document.documentElement.dataset.candlelight = String(workbench.candlelight);
+    sessionStorage.setItem("evocation-candlelight", String(workbench.candlelight));
+  });
+  showLeftTab(workbench.leftTab);
+  showRightTab(workbench.rightTab);
+  $("side-open").disabled = true;
+
   $("app").addEventListener("change", () => {
     chooseApp();
     writeLink();
@@ -1259,7 +1375,10 @@ function wire() {
     writeLink();
   });
   $("scenario").addEventListener("change", () => job(doScenario, "seed-status"));
-  $("hunt").addEventListener("click", () => job(doHunt, "hunt-status"));
+  $("hunt").addEventListener("click", () => {
+    showLeftTab("hunt");
+    job(doHunt, "hunt-status");
+  });
   $("run").addEventListener("click", () => job(doRun, "seed-status"));
   $("shrink").addEventListener("click", () => job(doShrink, "seed-status"));
   $("replay-shrunk").addEventListener("click", () => job(doReplayShrunk, "seed-status"));

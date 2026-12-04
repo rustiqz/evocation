@@ -1,270 +1,246 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Evocation playground</title>
-  <!-- An empty icon, so the browser does not request favicon.ico (a 404). -->
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
-  <header>
-    <h1><svg class="title-mark" viewBox="0 0 20 20" aria-hidden="true">
-      <path d="M15.8 14.2A7 7 0 1 1 9.4 3a5.7 5.7 0 0 0 6.4 11.2Z"/>
-    </svg><span>Evocation playground</span></h1>
-    <p class="tagline">Summon a failure from a seed. Replay it exactly.</p>
-    <p>
-      Deterministic simulation testing in your browser. A whole cluster runs in
-      one thread on virtual time, driven by one seed. Hunt for a seed that breaks
-      an invariant, shrink it to the few faults that matter, and step through
-      what happened. Same seed, same build: the same trace hash as the CLI.
-    </p>
-  </header>
-
-  <main>
-    <!-- First in <main> and sticky (see style.css): visible wherever the page is scrolled. -->
-    <p id="error" class="error" role="alert" hidden></p>
-    <!-- What was wrong with the link the page was opened with (R7.6). -->
-    <div id="link-notice" class="notice" role="status" hidden>
-      <p>This link could not be opened exactly as written. The page shows what it could:</p>
-      <ul id="link-problems"></ul>
-      <button id="link-dismiss" type="button">OK</button>
+  <header class="topbar">
+    <div class="brand" aria-label="Evocation playground">
+      <svg class="title-mark" viewBox="0 0 24 24" aria-hidden="true">
+        <path class="moon-shape" d="M18.5 17.2A8.4 8.4 0 1 1 10.8 3.8a6.8 6.8 0 0 0 7.7 13.4Z"/>
+        <path class="logo-web" d="M13.4 3.2 9.7 8.3m8.2-2.5-6.4 4.1m8.3.4-7.2 1.1M11.2 6.1q2.2 1.8 3.8 5.6M9.9 8.4q1.8 1.5 2.7 3"/>
+      </svg>
+      <span>Evocation</span><small>playground</small>
     </div>
 
-    <section id="setup" class="panel">
-      <h2>App</h2>
-      <div class="row">
-        <label>App <select id="app"></select></label>
-        <label>Variant <select id="variant"></select></label>
-        <label title="The seed also picks the fault kinds and count, as --swarm in the CLI">
-          <input id="swarm" type="checkbox"> Swarm mode</label>
-      </div>
-      <p id="app-description" class="muted"></p>
-      <p class="muted">Swarm mode applies to Hunt, Run and Shrink. A seed is a
-        different scenario with it than without, as with <code>--swarm</code> in the CLI.</p>
+    <section id="setup" class="top-controls" aria-label="Run setup">
+      <label class="field"><span>App</span><select id="app"></select></label>
+      <label class="field"><span>Variant</span><select id="variant"></select></label>
+      <label id="seed-panel" class="field seed-field"><span>Seed</span><input id="seed" value="453" inputmode="numeric" size="10"></label>
+      <label class="switch-label" title="The seed also picks the fault kinds and count, as --swarm in the CLI">
+        <input id="swarm" type="checkbox"><span class="switch" aria-hidden="true"></span><span>Swarm</span>
+      </label>
+      <p id="app-description" class="visually-hidden"></p>
     </section>
 
-    <section id="scenario-panel" class="panel">
-      <h2>Scenarios</h2>
-      <p class="muted">
-        Some failures need an order of events that random seeds almost never
-        produce (figure-8 passes every seed). These scenarios are written down:
-        hand-built, or shrunk from a failing seed. Each replays exactly, with
-        its story. Click a step to jump to that time in the timeline.
-      </p>
-      <div class="row">
-        <label>Scenario <select id="scenario"></select></label>
-      </div>
-      <div id="story-panel" hidden>
-        <h3 id="story-title"></h3>
-        <p id="story-expected"></p>
-        <ol id="story" class="story"></ol>
-        <p class="muted">CLI: <code id="story-cli"></code></p>
-      </div>
-    </section>
+    <div class="top-actions">
+      <button id="run" class="button primary" type="button"><span aria-hidden="true">▶</span> Run</button>
+      <button id="hunt" class="button" type="button"><span aria-hidden="true">⌕</span> Hunt</button>
+      <button id="shrink" class="button" type="button"><span aria-hidden="true">⇲</span> Shrink</button>
+      <span id="seed-status" class="top-status muted"></span>
+    </div>
+    <div class="top-spacer"></div>
+    <div class="top-actions secondary-actions">
+      <button id="side-open" class="button ghost" type="button">⧉ Side by side</button>
+      <button id="copy-link" class="button ghost" type="button">⌁ Copy link</button>
+      <button id="theme-toggle" class="icon-button" type="button" title="Use light theme" aria-label="Use light theme">◐</button>
+    </div>
+  </header>
 
-    <section id="farm-panel" class="panel">
-      <h2>Hunt farm</h2>
-      <p class="muted">
-        A small server hunts every app and variant in swarm mode around the
-        clock and publishes what it finds. Click a find to replay it here.
-      </p>
-      <p id="farm-status" class="muted">Loading the farm's results...</p>
-      <div id="farm-body" hidden>
-        <div class="table-wrap">
-          <table class="farm">
-            <thead><tr><th>App</th><th>Variant</th><th>Seeds</th><th>Failures</th><th>By invariant</th></tr></thead>
-            <tbody id="farm-table"></tbody>
-          </table>
-        </div>
-        <h3>Newest find of each variant</h3>
-        <ol id="farm-finds" class="finds"></ol>
-      </div>
-    </section>
+  <div id="error" class="error" role="alert" hidden></div>
+  <div id="link-notice" class="notice" role="status" hidden>
+    <p>This link could not be opened exactly as written. The page shows what it could:</p>
+    <ul id="link-problems"></ul>
+    <button id="link-dismiss" type="button">OK</button>
+  </div>
 
-    <section id="hunt-panel" class="panel">
-      <h2>Hunt</h2>
-      <div class="row">
-        <label>From seed <input id="hunt-start" value="0" inputmode="numeric" size="12"></label>
-        <label>Seeds <input id="hunt-count" value="1000" inputmode="numeric" size="8"></label>
-        <button id="hunt">Hunt</button>
-        <button id="stop" disabled>Stop</button>
-      </div>
-      <p id="hunt-status" class="muted">Checks seeds in order and stops at the lowest failing one.</p>
-    </section>
+  <main class="workbench">
+    <aside class="pane left-pane" aria-label="Workbench tools">
+      <nav class="pane-tabs" aria-label="Workbench tools">
+        <button class="pane-tab active" type="button" data-left-tab="scenarios">Scenarios</button>
+        <button class="pane-tab" type="button" data-left-tab="hunt">Hunt</button>
+        <button class="pane-tab" type="button" data-left-tab="farm">Farm <span class="tab-count">live</span></button>
+        <button class="pane-tab" type="button" data-left-tab="faults">Faults</button>
+      </nav>
 
-    <section id="seed-panel" class="panel">
-      <h2>Seed</h2>
-      <div class="row">
-        <label>Seed <input id="seed" value="453" inputmode="numeric" size="22"></label>
-        <button id="run">Run</button>
-        <button id="shrink">Shrink</button>
-      </div>
-      <p id="seed-status" class="muted"></p>
-    </section>
+      <div class="pane-scroll">
+        <section id="scenario-panel" class="tool-panel" data-left-pane="scenarios">
+          <div class="section-heading"><span>Gallery</span><span class="section-rule"></span></div>
+          <p class="muted compact">Replay a hand-built or shrunk failure, then follow its verified story.</p>
+          <label class="stacked-label">Scenario <select id="scenario"></select></label>
+          <div id="story-panel" hidden>
+            <h2 id="story-title"></h2>
+            <p id="story-expected" class="muted"></p>
+            <div class="section-heading"><span>Guided tour</span><span class="section-rule"></span></div>
+            <ol id="story" class="story"></ol>
+            <p class="command-line">CLI <code id="story-cli"></code></p>
+          </div>
+          <div class="empty-touch" data-empty-for="story">Choose a story to wake the cluster.</div>
+        </section>
 
-    <section id="shrink-panel" class="panel" hidden>
-      <h2>Shrink result</h2>
-      <p id="shrink-summary"></p>
-      <div class="columns">
-        <div>
-          <h3 id="faults-before-title">Faults before</h3>
-          <ol id="faults-before" class="faults"></ol>
-        </div>
-        <div>
-          <h3 id="faults-after-title">Faults after</h3>
-          <ol id="faults-after" class="faults"></ol>
-        </div>
-      </div>
-      <div class="row">
-        <button id="replay-shrunk">Replay shrunk scenario in the timeline</button>
-        <a id="download-shrunk" download="min.json">Download min.json</a>
-      </div>
-      <p class="muted">Compare with the CLI: <code id="shrink-cli"></code></p>
-    </section>
+        <section id="hunt-panel" class="tool-panel" data-left-pane="hunt" hidden>
+          <div class="section-heading"><span>Seed range</span><span class="section-rule"></span></div>
+          <label class="stacked-label">From seed <input id="hunt-start" value="0" inputmode="numeric" size="12"></label>
+          <label class="stacked-label">Seeds <input id="hunt-count" value="1000" inputmode="numeric" size="8"></label>
+          <button id="stop" class="button full" disabled>Stop hunt</button>
+          <p id="hunt-status" class="muted">Checks seeds in order and stops at the lowest failing one.</p>
+        </section>
 
-    <!-- Fault editing (R7.8): the faults of the run on show, as a form. -->
-    <section id="edit-panel" class="panel" hidden>
-      <h2>Edit faults</h2>
-      <p class="muted">Add, change or remove faults of the run on show, then run the
-        edited scenario. Rust checks the edit first; if it is rejected, the error shows
-        and nothing else changes. The new run is marked where it first differs from the
-        old one. An edited scenario has no shareable link.</p>
-      <p id="edit-base" class="muted"></p>
-      <ol id="edit-faults" class="edit-faults"></ol>
-      <div class="row">
-        <label>New fault <select id="edit-kind"></select></label>
-        <button id="edit-add" type="button" title="Adds it at the cursor's time">Add fault</button>
-        <button id="edit-reset" type="button">Reset to the run on show</button>
-      </div>
-      <div class="row">
-        <button id="edit-run" type="button">Run edited scenario</button>
-        <button id="edit-shrink" type="button" disabled>Shrink edited scenario</button>
-        <a id="download-edited" download="edited.json">Download edited.json</a>
-      </div>
-      <p id="edit-status" class="muted"></p>
-    </section>
+        <section id="farm-panel" class="tool-panel" data-left-pane="farm" hidden>
+          <div class="section-heading"><span>Hunt farm</span><span class="section-rule"></span></div>
+          <p class="muted compact">The farm searches every app and variant in swarm mode. Select a find to replay it.</p>
+          <div id="farm-body" hidden>
+            <div class="table-wrap">
+              <table class="farm">
+                <thead><tr><th>App</th><th>Variant</th><th>Seeds</th><th>Failures</th><th>By invariant</th></tr></thead>
+                <tbody id="farm-table"></tbody>
+              </table>
+            </div>
+            <h2>Newest finds</h2>
+            <ol id="farm-finds" class="finds"></ol>
+          </div>
+        </section>
 
-    <section id="run-panel" class="panel" hidden>
-      <h2>Run</h2>
-      <p id="run-title"></p>
-      <p id="run-outcome"></p>
-      <p>Trace hash <code id="run-hash"></code>, <span id="run-count"></span> entries.
-        CLI: <code id="run-cli"></code></p>
-      <p id="run-diverge" class="row diverge-text" hidden><span id="diverge-text"></span>
-        <button id="to-diverge" type="button">Jump to the difference</button></p>
-      <p class="row"><button id="copy-link" type="button"
-        title="The page's URL opens this run at the current position">Copy link</button>
-        <span id="copy-status" class="muted"></span></p>
-
-      <div class="row controls">
-        <button id="first" title="First entry">|&lt;</button>
-        <button id="prev" title="Previous entry (left arrow)">&lt;</button>
-        <button id="next" title="Next entry (right arrow)">&gt;</button>
-        <button id="last" title="Last entry">&gt;|</button>
-        <button id="to-violation">Jump to violation</button>
-        <label>Entry <input id="jump" inputmode="numeric" size="7"></label>
-        <span id="position" class="muted"></span>
+        <section id="edit-panel" class="tool-panel" data-left-pane="faults" hidden>
+          <div class="section-heading"><span>Edit faults</span><span class="section-rule"></span></div>
+          <p class="muted compact">Rust checks every edit. A valid run is marked where its trace first changes.</p>
+          <p id="edit-base" class="muted"></p>
+          <ol id="edit-faults" class="edit-faults"></ol>
+          <label class="stacked-label">New fault <select id="edit-kind"></select></label>
+          <div class="button-grid">
+            <button id="edit-add" type="button" title="Adds it at the cursor's time">Add fault</button>
+            <button id="edit-reset" type="button">Reset</button>
+            <button id="edit-run" type="button">Run edited</button>
+            <button id="edit-shrink" type="button" disabled>Shrink edited</button>
+          </div>
+          <a id="download-edited" class="download-link" download="edited.json">Download edited.json</a>
+          <p id="edit-status" class="muted"></p>
+        </section>
       </div>
-      <input id="slider" type="range" min="0" value="0" aria-label="Entry">
+    </aside>
 
-      <div class="row controls">
-        <button id="play" type="button">Play</button>
-        <label>Speed
-          <select id="speed">
-            <option value="1">1x</option>
-            <option value="10">10x</option>
-            <option value="100" selected>100x</option>
-          </select>
-        </label>
-        <span id="clock" class="muted"></span>
-      </div>
-      <!-- The time timeline: one marker per fault and for the violation, above
-           a slider over the run's virtual time. -->
-      <div class="track">
-        <div id="markers" class="markers"></div>
-        <input id="scrubber" type="range" min="0" value="0" step="1" aria-label="Virtual time">
-      </div>
-      <p class="muted hint">1x plays 1 ms of virtual time per second. Markers show the faults
-        and the violation; click one to jump to it.</p>
-
-      <!-- The guided tour of a gallery story (R7.5): one step at a time, with
-           the cluster view and the events right below. -->
-      <div id="tour" class="tour" hidden>
-        <div class="row">
-          <button id="tour-prev" type="button">Previous step</button>
-          <button id="tour-next" type="button">Next step</button>
-          <strong id="tour-step"></strong>
-        </div>
-        <p id="tour-text"></p>
+    <section class="center-pane" aria-label="Run visualization">
+      <div id="center-empty" class="card empty-run">
+        <div class="empty-moon" aria-hidden="true"></div>
+        <h2>No run yet</h2>
+        <p>Run a seed or choose a scenario.</p>
       </div>
 
-      <div class="columns">
-        <div>
-          <h3>Cluster</h3>
-          <svg id="cluster" class="cluster" viewBox="0 0 400 400" role="img"
-            aria-label="The cluster: nodes on a circle, the clients in the middle, messages moving along links"></svg>
-          <p id="in-flight" class="muted"></p>
+      <section id="run-panel" class="center-run" hidden>
+        <article class="card verdict-card">
+          <div class="verdict-icon" aria-hidden="true">!</div>
+          <div class="verdict-copy">
+            <h2 id="run-outcome"></h2>
+            <p id="run-title"></p>
+            <p class="command-line"><code id="run-cli"></code></p>
+          </div>
+          <div class="verdict-meta"><span>hash <code id="run-hash"></code></span><span><span id="run-count"></span> entries</span></div>
+          <p id="run-diverge" class="diverge-text" hidden><span id="diverge-text"></span>
+            <button id="to-diverge" type="button">Jump to the difference</button></p>
+          <span id="copy-status" class="visually-hidden"></span>
+        </article>
+
+        <article class="card cluster-card">
+          <div class="card-heading"><span>Cluster · <span id="cluster-clock">virtual time</span></span><span id="in-flight" class="muted"></span></div>
+          <div id="tour" class="tour" hidden>
+            <div class="tour-controls">
+              <button id="tour-prev" type="button">Previous step</button>
+              <strong id="tour-step"></strong>
+              <button id="tour-next" type="button">Next step</button>
+            </div>
+            <p id="tour-text"></p>
+          </div>
+          <div class="cluster-stage">
+            <svg class="web-texture" viewBox="0 0 400 400" aria-hidden="true">
+              <g class="web-layer outer"><circle cx="200" cy="200" r="178"/><circle cx="200" cy="200" r="137"/><circle cx="200" cy="200" r="98"/><circle cx="200" cy="200" r="61"/><path d="M200 8v384M8 200h384M64 64l272 272M336 64 64 336M200 8 97 378M200 8l103 370M8 200l370-103M8 200l370 103"/></g>
+              <g class="web-layer inner"><circle cx="200" cy="200" r="116"/><circle cx="200" cy="200" r="82"/><circle cx="200" cy="200" r="49"/><circle cx="200" cy="200" r="22"/><path d="M200 76v248M76 200h248M112 112l176 176M288 112 112 288M200 76l-65 239M200 76l65 239"/></g>
+            </svg>
+            <svg id="cluster" class="cluster" viewBox="0 0 400 400" role="img"
+              aria-label="The cluster: nodes on a circle, the clients in the middle, messages moving along links"></svg>
+            <span id="violation-bat" class="violation-bat" aria-hidden="true"></span>
+          </div>
           <p id="legend" class="legend"></p>
           <div id="node-hover" class="nodes hover"></div>
-        </div>
-        <div>
-          <h3>Events</h3>
-          <p class="muted hint">Selecting an event marks the nodes, the clients and the message it
-            involves; rows about the same message or request are marked too.</p>
-          <ol id="timeline" class="events"></ol>
-        </div>
-      </div>
+        </article>
 
-      <div class="columns">
-        <div>
-          <h3>Node state</h3>
-          <div id="nodes" class="nodes"></div>
-        </div>
-        <div>
-          <h3>Recent messages</h3>
-          <ol id="messages" class="events"></ol>
-        </div>
-      </div>
+        <article class="card timeline-card">
+          <div class="playback-row">
+            <button id="first" class="icon-button" title="First entry">|◀</button>
+            <button id="prev" class="icon-button" title="Previous entry (left arrow)">◀</button>
+            <button id="play" class="icon-button play-button" type="button">Play</button>
+            <button id="next" class="icon-button" title="Next entry (right arrow)">▶</button>
+            <button id="last" class="icon-button" title="Last entry">▶|</button>
+            <span id="position" class="timeline-position"></span>
+            <label class="speed-control">Speed <select id="speed"><option value="1">1×</option><option value="10">10×</option><option value="100" selected>100×</option></select></label>
+            <button id="to-violation" class="violation-button">Jump to violation</button>
+          </div>
+          <label class="visually-hidden">Entry <input id="jump" inputmode="numeric" size="7"></label>
+          <input id="slider" class="visually-hidden" type="range" min="0" value="0" aria-label="Entry">
+          <div class="track">
+            <div id="markers" class="markers"></div>
+            <input id="scrubber" type="range" min="0" value="0" step="1" aria-label="Virtual time">
+          </div>
+          <div class="timeline-key"><span><i class="key-fault"></i> fault</span><span><i class="key-diff"></i> difference</span><span><i class="key-violation"></i> violation</span><span id="clock"></span></div>
+        </article>
+      </section>
 
-      <!-- Side by side (R7.4): the scenario on show, run on another variant. -->
-      <div id="side" class="side-block">
-        <h3>Side by side</h3>
-        <p class="muted hint">Runs the scenario on show, with the same faults and operations, on
-          another variant, and marks the first entry where the two traces differ.</p>
+      <section id="shrink-panel" class="card center-drawer" hidden>
+        <div class="drawer-heading"><h2>Shrink result</h2><button class="drawer-close" type="button" data-close-drawer="shrink-panel" aria-label="Close shrink result">×</button></div>
+        <p id="shrink-summary"></p>
+        <div class="columns">
+          <div><h3 id="faults-before-title">Faults before</h3><ol id="faults-before" class="faults"></ol></div>
+          <div><h3 id="faults-after-title">Faults after</h3><ol id="faults-after" class="faults"></ol></div>
+        </div>
+        <div class="row">
+          <button id="replay-shrunk">Replay shrunk scenario in the timeline</button>
+          <a id="download-shrunk" download="min.json">Download min.json</a>
+        </div>
+        <p class="command-line">CLI <code id="shrink-cli"></code></p>
+      </section>
+
+      <section id="side" class="card center-drawer side-block" hidden>
+        <div class="drawer-heading"><h2>Side by side</h2><button class="drawer-close" type="button" data-close-drawer="side" aria-label="Close side by side">×</button></div>
+        <p class="muted compact">Run the scenario on show with the same faults and operations on another variant.</p>
         <div class="row">
           <label>Compare with <select id="side-variant"></select></label>
           <button id="side-run" type="button">Run side by side</button>
           <span id="side-status" class="muted"></span>
         </div>
         <div id="side-body" hidden>
-          <p class="row side-text"><span id="side-text"></span>
-            <button id="to-side-diff" type="button">Jump to the difference</button></p>
+          <p class="side-text"><span id="side-text"></span> <button id="to-side-diff" type="button">Jump to the difference</button></p>
           <div class="columns">
-            <div>
-              <h3 id="side-a-title"></h3>
-              <p id="side-a-outcome"></p>
-              <ol id="side-a" class="events side-events"></ol>
-            </div>
-            <div>
-              <h3 id="side-b-title"></h3>
-              <p id="side-b-outcome"></p>
-              <ol id="side-b" class="events side-events"></ol>
-            </div>
+            <div><h3 id="side-a-title"></h3><p id="side-a-outcome"></p><ol id="side-a" class="events side-events"></ol></div>
+            <div><h3 id="side-b-title"></h3><p id="side-b-outcome"></p><ol id="side-b" class="events side-events"></ol></div>
           </div>
-          <p class="muted">CLI: <code id="side-cli"></code>
-            <a id="download-side" download="scenario.json">Download scenario.json</a></p>
+          <p class="command-line">CLI <code id="side-cli"></code> <a id="download-side" download="scenario.json">Download scenario.json</a></p>
         </div>
-      </div>
+      </section>
     </section>
 
+    <aside class="pane right-pane" aria-label="Trace details">
+      <nav class="pane-tabs" aria-label="Trace details">
+        <button class="pane-tab active" type="button" data-right-tab="events">Events</button>
+        <button class="pane-tab" type="button" data-right-tab="messages">Messages</button>
+      </nav>
+      <div class="trace-pane">
+        <section class="trace-list" data-right-pane="events">
+          <label class="filter-field"><span aria-hidden="true">⌕</span><input id="event-filter" type="search" placeholder="Filter node, type, or text" aria-label="Filter events"></label>
+          <ol id="timeline" class="events"></ol>
+        </section>
+        <section class="trace-list" data-right-pane="messages" hidden>
+          <div class="empty-touch small">Messages at the selected entry</div>
+          <ol id="messages" class="events"></ol>
+        </section>
+        <section class="state-panel">
+          <div class="section-heading"><span>Node state</span><span class="section-rule"></span></div>
+          <nav id="node-tabs" class="node-tabs" aria-label="Node state"></nav>
+          <div id="nodes" class="nodes"></div>
+        </section>
+      </div>
+    </aside>
   </main>
 
-  <footer class="muted">
-    Runs entirely in your browser (WebAssembly), no server.
-    <a href="https://github.com/rustiqz/evocation">Source on GitHub</a>.
+  <footer class="statusbar">
+    <span id="farm-status"><span class="status-dot"></span>farm: loading</span>
+    <span>wasm · same hash as the CLI</span>
+    <span class="status-spacer"></span>
+    <span id="seed-summon" class="halloween-status" data-source="seed 453"></span>
+    <a href="https://github.com/rustiqz/evocation">Source</a>
   </footer>
 </body>
 </html>
