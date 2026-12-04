@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/evocation-lockup-horizontal-onDark.svg">
+  <img alt="Evocation" src="docs/assets/evocation-lockup-horizontal-onLight.svg" height="48">
+</picture>
+
 # Evocation
 
 Deterministic simulation testing for distributed algorithms: a whole cluster in one process, on virtual time, driven by one seed.
