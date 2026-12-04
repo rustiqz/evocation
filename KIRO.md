@@ -10,7 +10,7 @@ The spec lives in three files:
 - [`design.md`](.kiro/specs/evocation/design.md): 28 numbered sections (1 to 27, and 33 for the MCP server), from the event queue and random streams to each app, each fault, the web playground, the hunt farm and the real runtime. Each section records the decisions, the limits and the measured results.
 - [`tasks.md`](.kiro/specs/evocation/tasks.md): one section per milestone or feature, each naming its branch, requirements and design sections, with checkboxes ticked only when done.
 
-**One PR per milestone.** Each prompt named a milestone, its requirements and its design sections. Kiro created the branch from an up-to-date `main`, read those sections, implemented and tested, ran `./check.sh`, committed in small steps and opened the PR with `gh`. It merged only after the review passed, with a merge commit. Thirty-two PRs were merged this way:
+**One PR per milestone.** Each prompt named a milestone, its requirements and its design sections. Kiro created the branch from an up-to-date `main`, read those sections, implemented and tested, ran `./check.sh`, committed in small steps and opened the PR with `gh`. It merged only after the review passed, with a merge commit. Thirty-six PRs were merged this way:
 
 | PR | Milestone or change |
 |---|---|
@@ -46,6 +46,12 @@ The spec lives in three files:
 | #30 | M7: side by side (one scenario on two variants, first difference marked) |
 | #31 | M7: polish of the web playground and the terminal viewer |
 | #32 | M9: real-cluster memory fix (events streamed to a file, compact record) |
+| #33 | Release docs: KIRO.md to #32, Hunt farm, droplet results, Related work |
+| #35 | Playground redesigned as a responsive workbench |
+| #36 | Brand assets: logo, favicon, README lockup |
+| #37 | Demo video link and doc fixes |
+
+#34 (a Halloween theme for the playground) was closed without merging.
 
 **When the spec or the prompt was wrong, Kiro said so before coding.** The workflow steering requires it to stop and ask, and to update the spec in the same branch once the change is agreed. Examples:
 
@@ -162,6 +168,6 @@ Five hooks live in [`.kiro/hooks/`](.kiro/hooks/). Four are agent hooks on `Post
 ## How this was built
 
 - **The first core commits were not written by Kiro.** These were M0 and M1 on Nov 28 (the workspace and simulator core, commit `f4d1e32`). They were written with Claude Code, before the rule that all implementation goes through Kiro. Claude also edited the `.kiro/` spec and steering that day.
-- **Every PR since was implemented by Kiro from the specs:** #1 to #32, and this docs branch.
+- **Every PR since was implemented by Kiro from the specs:** #1 to #37 (#34 was closed without merging).
 - **Two pieces of spec text came from Claude.** The roadmap in #19 (requirements R7 to R20, design sections 21 to 32) was applied from a draft Claude wrote on Dec 1. The "Follow-ups found during the build" list in tasks.md, committed in #29, was Claude's patch. Kiro applied both, and corrected two mistakes in the #19 draft: the buggify probability became an integer in parts per million, as the determinism rules require (design section 27, R13.1), and guided-tour stops became the comment steps that start with a time, the format the gallery test enforces (design section 21).
 - **Claude reviewed each PR and wrote the prompts.** It read the diff, ran `./check.sh`, wrote throwaway hostile tests and sabotage experiments on scratch copies, and checked the stories against the traces. It then handed back one prompt per round.

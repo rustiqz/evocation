@@ -258,17 +258,19 @@ Requirement R6.5, design sections 15 and 20.
 - [x] README section "Terminal viewer"
 
 ## M7: Playground v2 (Dec 1-2)
-Requirements R7.x, design section 21. Four branches.
+Requirements R7.x, design section 21. Six branches.
 - [x] `feat/m7-cluster-view`: cluster view, playback, timeline markers (R7.1, R7.2)
 - [x] `feat/m7-linked`: linked panes, guided tour, shareable links (R7.3, R7.5, R7.6)
 - [x] `feat/m7-fault-editing`: fault editing in the playground (R7.8); swarm (R7.9)
       comes with `feat/m8-panel`
 - [x] `feat/m7-side-by-side`: side by side (R7.4)
 - [x] `feat/m7-polish`: polish (R7.7)
+- [x] `feat/m7-workbench`: responsive workbench layout (#35)
+- [x] `feat/brand`: logo, favicon and README lockup (#36)
 
 ## M8: Hunt farm (Dec 1-2)
 Requirements R8.x, design section 22. Droplet `evocation-sfo2-01` ($4), data
-repository `rustiqz/evocation-data` (public, empty). Two branches.
+repository `rustiqz/evocation-data` (public). Two branches.
 - [x] `feat/m8-farm`: `hunt --all --json`; CI publishes the binary to
       `farm-latest`; `ops/install.sh`, `ops/farm.sh`, systemd unit and timer;
       local farm smoke test in `check.sh` (R8.1, R8.2, R8.4)
@@ -305,15 +307,15 @@ Requirements R9.x, design section 23.
 ## Submit (Dec 3) - branch `feat/release`
 - [x] README: what, why, live URL, quickstart, architecture, determinism rules,
       known limitations; the two apps and their variants, the fault model,
-      the gallery and the real incidents behind it (sources linked; one TODO)
+      the gallery and the real incidents behind it
 - [x] `KIRO.md`: how Kiro was used (spec, steering, property tests, what
-      worked and what did not, how this was built); hooks section left for
-      the user
+      worked and what did not, how this was built)
 - [x] `demo.sh`: hunt, shrink, replay, then the Figure 8 contrast
 - [x] GitHub About: description, homepage, topics
 - [x] Fresh-clone test: README quickstart and `demo.sh` from a new clone
 - [x] Hunt farm on droplet (optional)
-- [ ] Video recorded; submission sent
+- [x] Video recorded and uploaded: https://youtu.be/3uiOH_eYcIQ
+- [ ] Submission sent
 
 ## Dec 4
 - [ ] Emergency buffer only
