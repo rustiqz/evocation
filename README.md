@@ -8,6 +8,7 @@
 Deterministic simulation testing for distributed algorithms: a whole cluster in one process, on virtual time, driven by one seed.
 
 **Live playground:** https://rustiqz.github.io/evocation/
+**Demo video (3 min):** https://youtu.be/3uiOH_eYcIQ
 
 ## The problem
 
@@ -68,7 +69,7 @@ target/release/evocation run --app raft-kv --variant stale-reads --seed 53 --tra
 
 `evocation list` shows every app and variant. Exit codes: 0 when nothing failed, 1 when a run violated an invariant or hit the event limit, 2 for usage or input errors.
 
-`./demo.sh` runs the whole tour (about 4 seconds on 8 cores). The full check (`./check.sh`) also needs `rustup component add clippy rustfmt` and `rustup target add wasm32-unknown-unknown`.
+`./demo.sh` runs the whole tour (under 10 seconds on 8 cores). The full check (`./check.sh`) also needs `rustup component add clippy rustfmt` and `rustup target add wasm32-unknown-unknown`.
 
 ## Terminal viewer
 
@@ -255,7 +256,7 @@ apps/raft-kv/       Raft key-value store (depends on core, serde, serde_json)
 cli/                the evocation command (files, threads, the terminal viewer, MCP)
 real/               evocation-real: an app on a real cluster (processes, TCP, disk files)
 web/                WASM wrapper and the static playground (web/static/)
-.kiro/              specs and steering
+.kiro/              specs, steering, hooks and the MCP settings
 ```
 
 - **Nodes** implement a small `Node` trait (start, restart, message, request and timer handlers) and act only through a `Ctx`: send, respond, set timers, read the virtual clock and the disk, draw random numbers.

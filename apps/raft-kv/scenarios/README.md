@@ -24,7 +24,7 @@ timing is easy to follow.
 - `commit-unvouched.json`: fails with the test-only bug flag `commit_unvouched`
   (`state-machine-safety`) and passes `correct`.
 
-The tests in `src/tests.rs` check all three. A schedule is valid for one build:
+The tests in `src/tests.rs` check all four. A schedule is valid for one build:
 a change to timing or message handling can shift it.
 
 **Shrunk.** The shrunk scenario of the seed each shipped failing variant pins
