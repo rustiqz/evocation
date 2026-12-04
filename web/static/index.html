@@ -36,8 +36,8 @@
     </div>
     <div class="top-spacer"></div>
     <div class="top-actions secondary-actions">
-      <button id="side-open" class="button ghost" type="button">⧉ Side by side</button>
-      <button id="copy-link" class="button ghost" type="button">⌁ Copy link</button>
+      <button id="side-open" class="button ghost" type="button" title="Side by side" aria-label="Side by side"><span aria-hidden="true">⧉</span><span class="button-label">Side by side</span></button>
+      <button id="copy-link" class="button ghost" type="button" title="Copy link" aria-label="Copy link"><span aria-hidden="true">⌁</span><span class="button-label">Copy link</span></button>
       <button id="theme-toggle" class="icon-button" type="button" title="Use light theme" aria-label="Use light theme">◐</button>
     </div>
   </header>
@@ -67,6 +67,14 @@
             <h2 id="story-title"></h2>
             <p id="story-expected" class="muted"></p>
             <div class="section-heading"><span>Guided tour</span><span class="section-rule"></span></div>
+            <div id="tour" class="tour" hidden>
+              <div class="tour-controls">
+                <button id="tour-prev" type="button">Previous</button>
+                <strong id="tour-step"></strong>
+                <button id="tour-next" type="button">Next</button>
+              </div>
+              <p id="tour-text"></p>
+            </div>
             <ol id="story" class="story"></ol>
             <p class="command-line">CLI <code id="story-cli"></code></p>
           </div>
@@ -137,14 +145,6 @@
 
         <article class="card cluster-card">
           <div class="card-heading"><span>Cluster · <span id="cluster-clock">virtual time</span></span><span id="in-flight" class="muted"></span></div>
-          <div id="tour" class="tour" hidden>
-            <div class="tour-controls">
-              <button id="tour-prev" type="button">Previous step</button>
-              <strong id="tour-step"></strong>
-              <button id="tour-next" type="button">Next step</button>
-            </div>
-            <p id="tour-text"></p>
-          </div>
           <div class="cluster-stage">
             <svg class="web-texture" viewBox="0 0 400 400" aria-hidden="true">
               <g class="web-layer outer"><circle cx="200" cy="200" r="178"/><circle cx="200" cy="200" r="137"/><circle cx="200" cy="200" r="98"/><circle cx="200" cy="200" r="61"/><path d="M200 8v384M8 200h384M64 64l272 272M336 64 64 336M200 8 97 378M200 8l103 370M8 200l370-103M8 200l370 103"/></g>

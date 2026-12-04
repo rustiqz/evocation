@@ -220,7 +220,7 @@ p { margin: 7px 0; }
 
 .cluster-card { position: relative; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .card-heading { display: flex; justify-content: space-between; gap: 8px; padding: 9px 12px 0; color: var(--faint); font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; }
-.cluster-stage { position: relative; flex: 1; min-height: 160px; display: grid; place-items: center; overflow: hidden; isolation: isolate; }
+.cluster-stage { position: relative; flex: 1; min-height: 300px; display: grid; place-items: center; overflow: hidden; isolation: isolate; }
 .cluster, .web-texture { position: absolute; inset: 0; width: 100%; height: 100%; }
 .cluster { z-index: 2; display: block; }
 .web-texture { z-index: 0; pointer-events: none; }
@@ -261,8 +261,10 @@ p { margin: 7px 0; }
 .hover > .muted { display: none; }
 .hover .node { box-shadow: 0 4px 14px var(--shadow); }
 
-.tour { z-index: 4; margin: 7px 10px 0; padding: 7px 9px; border: 1px solid var(--accent); border-radius: 8px; background: var(--raised); }
-.tour-controls { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.tour { margin: 7px 0; padding: 7px 9px; border: 1px solid var(--accent); border-radius: 8px; background: var(--raised); }
+.tour-controls { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.tour-controls button { min-height: 27px; padding: 3px 7px; }
+.tour-controls strong { font-size: 10px; text-align: center; }
 .tour p { margin: 5px 0 0; font-size: 11px; }
 
 .timeline-card { padding: 9px 12px 7px; }
@@ -353,30 +355,53 @@ p { margin: 7px 0; }
 
 /* Two columns: tools at left, details under the center. */
 @media (max-width: 1100px) and (min-width: 720px) {
+  .topbar { gap: 7px; padding-inline: 9px; }
+  .brand small, .top-status { display: none; }
+  .field select { max-width: 100px; }
+  .secondary-actions .button { width: 32px; padding: 0; }
+  .secondary-actions .button-label { display: none; }
+  .secondary-actions .button > span[aria-hidden="true"] { font-size: 13px; }
   .workbench { grid-template-columns: 280px minmax(0, 1fr); overflow: auto; align-content: start; }
   .left-pane { grid-row: 1 / span 2; position: sticky; top: 0; height: 100%; max-height: calc(100vh - 79px); }
-  .center-pane { min-height: 600px; }
+  .center-pane { min-height: 720px; }
   .right-pane { grid-column: 2; min-height: 430px; border-left: 0; border-top: 1px solid var(--border-soft); }
-  .secondary-actions .button { font-size: 0; width: 32px; padding: 0; }
-  .secondary-actions .button::first-letter { font-size: 13px; }
 }
 
-/* One column: every pane stacks inside the app shell's own scroller. */
+/* One column: normal document scrolling, with the run before the tools. */
 @media (max-width: 719px) {
-  body { grid-template-rows: 50px minmax(0, 1fr) 25px; }
-  .topbar { padding: 0 8px; }
-  .brand small, .field > span, .switch-label > span:last-child { display: none; }
-  .field { padding: 0 5px; }
-  .field select { max-width: 92px; }
-  .top-actions .button { font-size: 0; width: 31px; padding: 0; }
-  .top-actions .button span { font-size: 13px; }
-  .secondary-actions { display: none; }
-  .workbench { display: block; overflow: auto; }
-  .pane, .center-pane { min-height: 520px; border: 0; border-bottom: 1px solid var(--border-soft); }
-  .left-pane { min-height: 460px; }
-  .center-pane { height: 680px; padding: 8px; }
-  .right-pane { min-height: 620px; }
-  .center-run { gap: 7px; }
+  html, body { height: auto; min-height: 100%; }
+  body { display: block; overflow-x: hidden; overflow-y: auto; }
+  .topbar {
+    position: relative; display: grid; height: auto; min-height: 88px;
+    grid-template-columns: auto 1fr; grid-template-areas: "setup setup" "actions secondary";
+    align-content: center; gap: 7px 8px; padding: 7px 8px; overflow: visible;
+  }
+  .brand, .top-spacer, .top-status { display: none; }
+  .top-controls {
+    grid-area: setup; display: grid; min-width: 0; width: 100%;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 66px 30px; gap: 6px;
+  }
+  .field { min-width: 0; width: auto; padding: 0 5px; }
+  .field > span, .switch-label > span:last-child { display: none; }
+  .field select, .field input, .seed-field input { width: 100%; min-width: 0; max-width: none; }
+  .switch-label { justify-content: center; }
+  .top-actions { grid-area: actions; gap: 6px; }
+  .top-actions .button { min-width: 62px; padding-inline: 8px; }
+  .secondary-actions { grid-area: secondary; display: flex; justify-self: end; gap: 5px; }
+  .secondary-actions .button, .secondary-actions .icon-button { width: 31px; min-width: 31px; padding: 0; }
+  .secondary-actions .button-label { display: none; }
+  .secondary-actions .button > span[aria-hidden="true"] { font-size: 13px; }
+  #theme-toggle { font-size: 16px; }
+
+  .workbench { display: flex; flex-direction: column; overflow: visible; }
+  .center-pane { order: 1; height: auto; min-height: 0; padding: 8px; overflow: visible; }
+  .left-pane { order: 2; min-height: 0; }
+  .right-pane { order: 3; min-height: 760px; }
+  .pane { height: auto; border: 0; border-top: 1px solid var(--border-soft); }
+  .pane-scroll { overflow: visible; }
+  .center-run { height: auto; grid-template-rows: auto 400px auto; gap: 8px; }
+  .cluster-stage { min-height: 330px; }
+  .empty-run { min-height: 520px; }
   .verdict-card { grid-template-columns: auto minmax(0, 1fr); }
   .verdict-meta { grid-column: 2; text-align: left; }
   .playback-row { flex-wrap: wrap; }
@@ -384,7 +409,8 @@ p { margin: 7px 0; }
   .speed-control { margin-left: 0; }
   .columns { grid-template-columns: minmax(0, 1fr); }
   .center-drawer { inset: 8px; }
-  .statusbar { gap: 9px; }
+  .trace-pane { grid-template-rows: 500px 260px; }
+  .statusbar { min-height: 25px; gap: 9px; }
   .statusbar > :nth-child(2), .statusbar a { display: none; }
 }
 

@@ -35,8 +35,9 @@ export function enterSecret(state, key) {
   return { ...state, boo };
 }
 
-export function resolveTheme(saved) {
-  return saved === "light" ? "light" : "dark";
+export function resolveTheme(saved, prefersLight = false) {
+  if (saved === "light" || saved === "dark") return saved;
+  return prefersLight ? "light" : "dark";
 }
 
 export function toggleTheme(theme) {

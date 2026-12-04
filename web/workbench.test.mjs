@@ -34,10 +34,12 @@ test("typing boo toggles candlelight without retaining the secret", () => {
   assert.equal(state.candlelight, false);
 });
 
-test("theme defaults dark and toggles explicitly", () => {
-  assert.equal(resolveTheme(null), "dark");
-  assert.equal(resolveTheme("light"), "light");
-  assert.equal(resolveTheme("other"), "dark");
+test("theme follows the system until an explicit choice is stored", () => {
+  assert.equal(resolveTheme(null, false), "dark");
+  assert.equal(resolveTheme(null, true), "light");
+  assert.equal(resolveTheme("light", false), "light");
+  assert.equal(resolveTheme("dark", true), "dark");
+  assert.equal(resolveTheme("other", true), "light");
   assert.equal(toggleTheme("dark"), "light");
 });
 

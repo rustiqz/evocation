@@ -32,7 +32,8 @@ let workbench = {
   ...DEFAULT_WORKBENCH,
   candlelight: sessionStorage.getItem("evocation-candlelight") === "true",
 };
-let theme = resolveTheme(localStorage.getItem("evocation-theme"));
+const themePreference = matchMedia("(prefers-color-scheme: light)");
+let theme = resolveTheme(localStorage.getItem("evocation-theme"), themePreference.matches);
 
 function applyTheme() {
   document.documentElement.dataset.theme = theme;
@@ -1071,6 +1072,21 @@ function along(a, b, f, side) {
   return { x: a.x + dx * f - (dy / length) * side, y: a.y + dy * f + (dx / length) * side };
 }
 
+// Messages travel from one endpoint's edge to the other's, never through the
+// node circles. Node groups are also drawn after messages, so labels remain
+// readable over in-flight dots and drop flashes.
+function messagePoint(from, to, progress, side, count) {
+  const a = place(from, count);
+  const b = place(to, count);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const length = Math.hypot(dx, dy) || 1;
+  const radius = (key) => key === "c" ? 10 : NODE + 3;
+  const usable = Math.max(0, length - radius(from) - radius(to));
+  const distance = radius(from) + Math.max(0, Math.min(1, progress)) * usable;
+  return along(a, b, distance / length, side);
+}
+
 // The selected entry's nodes, clients and message are marked (R7.3): a ring
 // around each node and the clients, its message's link drawn in the
 // selection colour, and the message itself larger if still in flight.
@@ -1104,7 +1120,29 @@ function renderCluster() {
     parts.push(svg("line", { class: "selected-link", x1: p.x, y1: p.y, x2: q.x, y2: q.y }));
   }
 
-  // The clients, then the nodes.
+  // Messages and drops sit below endpoint shapes and labels. Their path begins
+  // and ends at endpoint edges, so paused and crashed outlines stay clear too.
+  for (const m of view.inFlight) {
+    const p = messagePoint(m.from, m.to, m.progress, 5, count);
+    const selected = m.id === focus.message;
+    const dot = svg("circle", {
+      class: `msg${m.end === null ? " unfinished" : ""}${selected ? " selected" : ""}`,
+      cx: p.x, cy: p.y, r: selected ? 6 : 4,
+    });
+    dot.append(svg("title", {}, `${m.from} -> ${m.to} ${compact(m.payload)}`));
+    parts.push(dot);
+  }
+  const flash = FLASH_SECONDS * speed();
+  for (const m of view.drops) {
+    const progress = m.reason === "Random" ? 0 : 1;
+    const p = messagePoint(m.from, m.to, progress, 5, count);
+    const fade = flash > 0 ? 1 - (run.time - m.end) / flash : 1;
+    const dot = svg("circle", { class: "drop", cx: p.x, cy: p.y, r: 7, opacity: Math.max(0.2, fade).toFixed(2) });
+    dot.append(svg("title", {}, `${m.from} -> ${m.to} dropped (${m.reason})`));
+    parts.push(dot);
+  }
+
+  // Draw clients and nodes last so their labels always sit above message dots.
   const c = at("c");
   if (focus.clients) parts.push(svg("rect", { class: "ring", x: c.x - 11, y: c.y - 11, width: 22, height: 22 }));
   parts.push(svg("rect", { class: "client", x: c.x - 6, y: c.y - 6, width: 12, height: 12 }));
@@ -1124,27 +1162,6 @@ function renderCluster() {
         .filter((x) => x !== null).join(" ");
     group.append(svg("text", { class: "sub", x: p.x, y: p.y + NODE + 13 }, role));
     parts.push(group);
-  }
-
-  // Messages in flight move along their link; drops flash red where they
-  // happened (at the sender for a random loss, at the receiver otherwise).
-  for (const m of view.inFlight) {
-    const p = along(at(m.from), at(m.to), m.progress, 5);
-    const selected = m.id === focus.message;
-    const dot = svg("circle", {
-      class: `msg${m.end === null ? " unfinished" : ""}${selected ? " selected" : ""}`,
-      cx: p.x, cy: p.y, r: selected ? 6 : 4,
-    });
-    dot.append(svg("title", {}, `${m.from} -> ${m.to} ${compact(m.payload)}`));
-    parts.push(dot);
-  }
-  const flash = FLASH_SECONDS * speed();
-  for (const m of view.drops) {
-    const p = along(at(m.from), at(m.to), m.reason === "Random" ? 0 : 1, 5);
-    const fade = flash > 0 ? 1 - (run.time - m.end) / flash : 1;
-    const dot = svg("circle", { class: "drop", cx: p.x, cy: p.y, r: 7, opacity: Math.max(0.2, fade).toFixed(2) });
-    dot.append(svg("title", {}, `${m.from} -> ${m.to} dropped (${m.reason})`));
-    parts.push(dot);
   }
 
   $("cluster").replaceChildren(...parts);
@@ -1344,6 +1361,11 @@ function wire() {
     if (!run) return;
     $("side").hidden = false;
     $("side").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  });
+  themePreference.addEventListener("change", ({ matches }) => {
+    if (localStorage.getItem("evocation-theme") !== null) return;
+    theme = resolveTheme(null, matches);
+    applyTheme();
   });
   $("theme-toggle").addEventListener("click", () => {
     theme = toggleTheme(theme);
